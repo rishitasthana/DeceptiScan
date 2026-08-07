@@ -31,7 +31,6 @@ async def init_cache() -> None:
 
 async def close_cache() -> None:
     """Close the Redis connection."""
-    global _redis_client
     if _redis_client:
         await _redis_client.close()
 

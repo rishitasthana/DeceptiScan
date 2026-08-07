@@ -26,7 +26,6 @@ async def connect_db() -> None:
 
 async def close_db() -> None:
     """Close the MongoDB Motor client connection."""
-    global _client
     if _client:
         _client.close()
         logger.info("MongoDB connection closed")
