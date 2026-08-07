@@ -1,0 +1,82 @@
+﻿name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Job 1 – Backend (FastAPI / Python)
+# ─────────────────────────────────────────────────────────────────────────────
+jobs:
+  backend:
+    name: Backend – Lint & Test
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt flake8
+
+      - name: Lint with flake8
+        run: |
+          # Fail on syntax errors or undefined names; warn on everything else.
+          flake8 app --max-line-length=120 --count --select=E9,F63,F7,F82 --show-source --statistics
+          flake8 app --max-line-length=120 --count --exit-zero --statistics
+
+      - name: Run pytest
+        env:
+          MONGODB_URL: mongodb://localhost:27017
+          REDIS_URL: redis://localhost:6379
+          SECRET_KEY: ci-test-secret-key
+          PINECONE_API_KEY: dummy
+          AWS_ACCESS_KEY_ID: dummy
+          AWS_SECRET_ACCESS_KEY: dummy
+          AWS_S3_BUCKET: dummy
+          ENVIRONMENT: test
+        run: pytest --tb=short -q
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # Job 2 – Admin UI (React + Vite)
+  # ───────────────────────────────────────────────────────────────────────────
+  admin:
+    name: Admin UI – Lint & Build
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: admin
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: admin/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint with ESLint
+        run: npm run lint
+
+      - name: Build production bundle
+        run: npm run build
