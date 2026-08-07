@@ -107,7 +107,7 @@ function MetricsSection({ title, tag, metrics }) {
 }
 
 export default function ModelMetrics() {
-  const { data, loading, error, refetch } = useApi(() => api.getMetrics());
+  const { data, loading, error: _error, refetch } = useApi(() => api.getMetrics());
 
   const nlpMetrics = data?.data?.nlp_metrics || {};
   const cvMetrics  = data?.data?.cv_metrics  || {};

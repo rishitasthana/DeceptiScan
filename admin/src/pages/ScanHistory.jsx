@@ -24,7 +24,7 @@ const MOCK_HISTORY = [
 
 export default function ScanHistory() {
   const [search, setSearch] = useState("");
-  const { data, loading, error, refetch } = useApi(() => api.getProducts(1, 50));
+  const { data, loading, error: _error, refetch } = useApi(() => api.getProducts(1, 50));
 
   const raw = data?.data?.length ? data.data : MOCK_HISTORY;
   const products = raw.filter((p) =>
@@ -97,7 +97,7 @@ export default function ScanHistory() {
 
         {!loading && products.length === 0 && (
           <div className="flex-center text-muted" style={{ padding: 40 }}>
-            <p>No domains match "{search}". Try a different search term.</p>
+            <p>No domains match &quot;{search}&quot;. Try a different search term.</p>
           </div>
         )}
 

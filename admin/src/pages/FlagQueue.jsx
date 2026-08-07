@@ -18,7 +18,7 @@ export default function FlagQueue() {
   const [actionLoading, setActionLoading] = useState(null);
   const [localReports, setLocalReports] = useState(MOCK_REPORTS);
 
-  const { data, loading, error, refetch } = useApi(
+  const { data, loading, error: _error, refetch } = useApi(
     () => api.getCommunityReports(status),
     [status]
   );

@@ -25,7 +25,7 @@ export function useApi(fetcher, deps = []) {
     } finally {
       setLoading(false);
     }
-  }, deps); // eslint-disable-line react-hooks/exhaustive-deps
+  }, deps); // intentional: deps array is spread from caller
 
   useEffect(() => { fetch_(); }, [fetch_]);
 
