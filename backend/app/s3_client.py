@@ -1,9 +1,8 @@
 """S3 / local filesystem storage client with automatic fallback."""
 
-import os
+import asyncio
 import uuid
 from pathlib import Path
-from typing import Optional
 
 import structlog
 
@@ -12,12 +11,13 @@ from app.config import get_settings
 logger = structlog.get_logger(__name__)
 
 
-def _ensure_local_dir(subdir: str) -> Path:
-    """Create local storage subdirectory if it doesn't exist."""
-    settings = get_settings()
-    path = Path(settings.local_storage_dir) / subdir
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+def _resolve_local(path: Path) -> Path:
+    """Resolve a path and refuse anything outside the local storage directory."""
+    base = Path(get_settings().local_storage_dir).resolve()
+    resolved = path.resolve()
+    if not resolved.is_relative_to(base):
+        raise ValueError("Path is outside the storage directory")
+    return resolved
 
 
 async def upload_bytes(data: bytes, key: str, content_type: str = "application/octet-stream") -> str:
@@ -34,10 +34,9 @@ async def upload_bytes(data: bytes, key: str, content_type: str = "application/o
     settings = get_settings()
 
     if settings.use_local_storage or not settings.aws_access_key_id:
-        subdir = str(Path(key).parent)
-        local_dir = _ensure_local_dir(subdir)
-        file_path = local_dir / Path(key).name
-        file_path.write_bytes(data)
+        file_path = _resolve_local(Path(settings.local_storage_dir) / key)
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(file_path.write_bytes, data)
         logger.info("Stored locally", path=str(file_path))
         return f"local://{file_path}"
     else:
@@ -49,7 +48,8 @@ async def upload_bytes(data: bytes, key: str, content_type: str = "application/o
             aws_secret_access_key=settings.aws_secret_access_key,
             region_name=settings.aws_region,
         )
-        s3.put_object(
+        await asyncio.to_thread(
+            s3.put_object,
             Bucket=settings.s3_bucket,
             Key=key,
             Body=data,
@@ -70,8 +70,8 @@ async def download_bytes(uri: str) -> bytes:
         Raw bytes of the stored object.
     """
     if uri.startswith("local://"):
-        path = Path(uri[len("local://"):])
-        return path.read_bytes()
+        path = _resolve_local(Path(uri[len("local://"):]))
+        return await asyncio.to_thread(path.read_bytes)
     elif uri.startswith("s3://"):
         import boto3
 
@@ -84,8 +84,8 @@ async def download_bytes(uri: str) -> bytes:
             aws_secret_access_key=settings.aws_secret_access_key,
             region_name=settings.aws_region,
         )
-        response = s3.get_object(Bucket=bucket, Key=key)
-        return response["Body"].read()
+        response = await asyncio.to_thread(s3.get_object, Bucket=bucket, Key=key)
+        return await asyncio.to_thread(response["Body"].read)
     else:
         raise ValueError(f"Unknown URI scheme: {uri}")
 

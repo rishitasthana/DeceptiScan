@@ -9,6 +9,9 @@
 #   AWS_DEFAULT_REGION      — e.g. us-east-1
 #   S3_BUCKET               — Bucket name, e.g. deceptiscan-admin
 #
+#   VITE_API_BASE           — Public address of the API, e.g. https://api.example.com
+#                             (never put ADMIN_API_KEY in a VITE_ variable: those are public)
+#
 # Optional:
 #   S3_PREFIX               — Key prefix inside the bucket (default: empty → root)
 #   CLOUDFRONT_DIST_ID      — If set, a CloudFront cache invalidation is triggered
@@ -27,6 +30,7 @@ set -euo pipefail
 : "${AWS_SECRET_ACCESS_KEY:?AWS_SECRET_ACCESS_KEY must be set}"
 : "${AWS_DEFAULT_REGION:?AWS_DEFAULT_REGION must be set}"
 : "${S3_BUCKET:?S3_BUCKET must be set}"
+: "${VITE_API_BASE:?VITE_API_BASE must be set}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ADMIN_DIR="$(dirname "$SCRIPT_DIR")"   # admin/

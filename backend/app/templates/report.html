@@ -36,9 +36,10 @@
 <div class="clause">
   <p>{{ clause.text }}</p>
   {% for lbl in clause.labels %}
-  <span class="label {{ 'clean' if lbl == 'clean' }}">{{ lbl }}</span>
+  <span class="label {{ 'clean' if lbl.value == 'clean' }}">{{ lbl.value | replace('_', ' ') | title }}</span>
   {% endfor %}
   <br><small class="meta">Severity: {{ "%.2f"|format(clause.severity) }} &nbsp;|&nbsp; {{ clause.explanation }}</small>
+  {% if clause.recommendation %}<br><small><strong>What you can do:</strong> {{ clause.recommendation }}</small>{% endif %}
 </div>
 {% endif %}
 {% endfor %}
@@ -50,10 +51,10 @@
   <tr><th>Pattern</th><th>Confidence</th><th>Severity</th><th>Description</th></tr>
   {% for pattern in scan.cv_results %}
   <tr>
-    <td>{{ pattern.label }}</td>
+    <td>{{ pattern.label.value | replace('_', ' ') | title }}</td>
     <td>{{ "%.1f%%"|format(pattern.confidence * 100) }}</td>
     <td>{{ "%.2f"|format(pattern.severity) }}</td>
-    <td>{{ pattern.description }}</td>
+    <td>{{ pattern.description }}{% if pattern.recommendation %}<br><strong>What you can do:</strong> {{ pattern.recommendation }}{% endif %}</td>
   </tr>
   {% endfor %}
 </table>

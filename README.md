@@ -92,11 +92,6 @@ python cv/evaluate.py
 3. Click **Load unpacked**
 4. Select the `extension/` directory
 
-> **Note**: You need to download `html2canvas.min.js` and place it in `extension/lib/`:
-> ```
-> curl -L https://html2canvas.hertzen.com/dist/html2canvas.min.js -o extension/lib/html2canvas.min.js
-> ```
-
 ---
 
 ### 5. Admin UI
@@ -107,7 +102,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173
+Open http://localhost:5173 and sign in with the `ADMIN_API_KEY` from `backend/.env`.
 
 ---
 
@@ -118,16 +113,32 @@ Open http://localhost:5173
 | `POST` | `/analyze/text` | NLP analysis of T&C text |
 | `POST` | `/analyze/screenshot` | CV analysis of UI screenshot |
 | `POST` | `/analyze/full` | Full analysis (NLP + CV + fusion) |
-| `GET`  | `/rag/ask?q=...` | RAG Q&A over indexed clauses |
-| `GET`  | `/products` | List all scanned domains |
-| `GET`  | `/products/{domain}` | Scan history for a domain |
+| `GET`  | `/rag/ask?q=...` | Similar clauses across scans (admin) |
+| `GET`  | `/products` | Scanned domains, `?q=` to search (admin) |
+| `GET`  | `/products/export.csv` | Download scans as CSV (admin) |
+| `GET`  | `/products/{domain}` | Scan history for a domain (admin) |
+| `GET`  | `/stats/overview?days=7` | Dashboard figures (admin) |
 | `POST` | `/community/report` | Submit a dark pattern report |
+| `GET`  | `/community/summary/{domain}` | Counts of approved reports |
 | `GET`  | `/community/reports` | List reports (admin) |
 | `PATCH`| `/community/report/{id}/approve` | Approve report (admin) |
 | `PATCH`| `/community/report/{id}/reject` | Reject report (admin) |
-| `GET`  | `/report/pdf/{scan_id}` | Download PDF report |
+| `GET`  | `/report/html/{scan_id}` | HTML report |
+| `GET`  | `/report/pdf/{scan_id}` | PDF report (needs WeasyPrint's system libraries, included in Docker) |
 | `GET`  | `/report/metrics` | NLP + CV model metrics |
 | `GET`  | `/health` | Health check |
+
+Admin endpoints need the `X-API-Key` header.
+
+---
+
+## 🔒 Security and Privacy
+
+- Set `APP_ENV=production` on a server. The API then refuses to start with weak or published secrets.
+- Also set `ALLOWED_HOSTS` and `CORS_ORIGINS` to your own addresses, and serve the API over HTTPS.
+- Emails, card, account, phone and PAN numbers are masked before a scan is stored. Screenshots are not stored.
+- Anyone who has a report link can open that report, so share links with care.
+- The extension does not auto-scan pages that contain a password field.
 
 ---
 
@@ -138,6 +149,7 @@ Open http://localhost:5173
 - **Base model**: `nlpaueb/legal-bert-base-uncased`
 - **Task**: Multi-label classification of T&C clauses
 - **Labels**: `fee_burial`, `auto_renewal_trap`, `urgency_language`, `ambiguous_opt_out`, `misleading_free`, `clean`
+- **Text rules** add `confirmshaming`, `forced_arbitration`, `unilateral_changes`, `third_party_sharing` (`backend/app/services/pattern_rules.py`)
 - **Training**: `ml/nlp/train.py`
 - **Weights**: Place in `ml/weights/nlp_model/`
 

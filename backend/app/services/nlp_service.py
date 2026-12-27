@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from typing import List
 
 import structlog
 
 from app.config import get_settings
 from app.models.scan import LabeledClause, NLPLabel
+from app.services.pattern_rules import RULES, match_rules
 
 logger = structlog.get_logger(__name__)
 
@@ -21,7 +23,23 @@ _LABEL_EXPLANATIONS: dict[str, str] = {
     "urgency_language": "Artificial urgency or scarcity pressure is used to rush the decision.",
     "ambiguous_opt_out": "Opting out of data sharing or marketing is intentionally confusing.",
     "misleading_free": "'Free' offer hides required purchases or automatic charges.",
+    "confirmshaming": "The wording tries to make you feel guilty for saying no.",
+    "forced_arbitration": "You give up the right to sue or join a class action.",
+    "unilateral_changes": "The company can change the terms or price without asking you.",
+    "third_party_sharing": "Your personal data can be passed to other companies.",
     "clean": "No dark patterns detected in this clause.",
+}
+
+_LABEL_RECOMMENDATIONS: dict[str, str] = {
+    "fee_burial": "Ask for the total cost in writing, with every fee included.",
+    "auto_renewal_trap": "Set a reminder before the renewal date and check how to cancel first.",
+    "urgency_language": "Take your time. Reload the page later to see whether the offer really ends.",
+    "ambiguous_opt_out": "Look for the privacy settings and confirm in writing that you opted out.",
+    "misleading_free": "Check when billing starts and whether a card is needed for the free offer.",
+    "confirmshaming": "Ignore the tone and pick the option that suits you.",
+    "forced_arbitration": "Check whether you can opt out of arbitration, often within 30 days.",
+    "unilateral_changes": "Save a copy of the terms today so you can prove what you agreed to.",
+    "third_party_sharing": "Opt out of data sharing in the privacy settings where you can.",
 }
 
 _LABEL_SEVERITY: dict[str, float] = {
@@ -30,11 +48,19 @@ _LABEL_SEVERITY: dict[str, float] = {
     "urgency_language": 0.6,
     "ambiguous_opt_out": 0.75,
     "misleading_free": 0.8,
+    "confirmshaming": 0.5,
+    "forced_arbitration": 0.8,
+    "unilateral_changes": 0.75,
+    "third_party_sharing": 0.7,
     "clean": 0.0,
 }
 
-_LABELS = [lbl.value for lbl in NLPLabel]
+# Output order of the trained model. Rule-only labels are not model outputs.
+_LABELS = [lbl.value for lbl in NLPLabel if lbl.value not in RULES]
 _THRESHOLD = 0.5  # sigmoid threshold for multi-label
+_BATCH_SIZE = 16
+_MAX_CLAUSES = 500
+_MAX_CLAUSE_CHARS = 2000
 
 
 class NLPPredictor:
@@ -48,6 +74,7 @@ class NLPPredictor:
         self._model = None
         self._tokenizer = None
         self._loaded = False
+        self._lock = threading.Lock()
 
     def _try_load(self) -> bool:
         """Attempt to load model weights. Returns True if successful."""
@@ -103,30 +130,30 @@ class NLPPredictor:
         scores["clean"] = 0.9 if max_score < 0.3 else 0.1
         return scores
 
-    def _real_predict(self, sentence: str) -> dict[str, float]:
-        """Run Legal-BERT inference on a single sentence.
+    def _real_predict(self, sentences: List[str]) -> List[dict[str, float]]:
+        """Run Legal-BERT inference on a batch of sentences.
 
         Args:
-            sentence: Input clause text.
+            sentences: Clause texts.
 
         Returns:
-            Dict mapping label → sigmoid confidence score.
+            One dict per sentence mapping label → sigmoid confidence score.
         """
         import torch
 
-        inputs = self._tokenizer(
-            sentence,
-            return_tensors="pt",
-            max_length=512,
-            truncation=True,
-            padding=True,
-        )
-        with torch.no_grad():
-            logits = self._model(**inputs).logits
-        probs = torch.sigmoid(logits).squeeze().tolist()
-        if isinstance(probs, float):
-            probs = [probs]
-        return dict(zip(_LABELS, probs))
+        results: List[dict[str, float]] = []
+        for start in range(0, len(sentences), _BATCH_SIZE):
+            inputs = self._tokenizer(
+                sentences[start:start + _BATCH_SIZE],
+                return_tensors="pt",
+                max_length=512,
+                truncation=True,
+                padding=True,
+            )
+            with torch.no_grad():
+                logits = self._model(**inputs).logits
+            results.extend(dict(zip(_LABELS, row)) for row in torch.sigmoid(logits).tolist())
+        return results
 
     def classify_clauses(self, text: str) -> List[LabeledClause]:
         """Split text into sentences and classify each clause.
@@ -137,42 +164,56 @@ class NLPPredictor:
         Returns:
             List of LabeledClause objects with detected patterns.
         """
-        sentences = _split_sentences(text)
-        use_real = self._try_load()
-        results: List[LabeledClause] = []
+        # Pages repeat text in nested elements, so classify each distinct clause once.
+        sentences = list(dict.fromkeys(
+            s[:_MAX_CLAUSE_CHARS] for s in _split_sentences(text) if len(s) >= 20
+        ))
+        if len(sentences) > _MAX_CLAUSES:
+            logger.warning("Clause limit reached", total=len(sentences), analysed=_MAX_CLAUSES)
+            sentences = sentences[:_MAX_CLAUSES]
+        if not sentences:
+            return []
 
-        for sent in sentences:
-            sent = sent.strip()
-            if len(sent) < 20:
-                continue
+        with self._lock:
+            use_real = self._try_load()
+        predictions = (
+            self._real_predict(sentences) if use_real else [self._mock_predict(s) for s in sentences]
+        )
+        return [_label_clause(s, scores) for s, scores in zip(sentences, predictions)]
 
-            scores = self._real_predict(sent) if use_real else self._mock_predict(sent)
-            detected_labels = [
-                NLPLabel(lbl) for lbl, score in scores.items() if score >= _THRESHOLD
-            ]
 
-            if not detected_labels:
-                detected_labels = [NLPLabel.clean]
+def _label_clause(sentence: str, scores: dict[str, float]) -> LabeledClause:
+    """Combine model scores and text rules into one labeled clause.
 
-            severity = max(
-                (_LABEL_SEVERITY.get(lbl.value, 0.0) * scores.get(lbl.value, 0.0) for lbl in detected_labels),
-                default=0.0,
-            )
+    Args:
+        sentence: Clause text.
+        scores: Label → confidence from the classifier.
 
-            primary = detected_labels[0]
-            explanation = _LABEL_EXPLANATIONS.get(primary.value, "")
+    Returns:
+        The LabeledClause, with its most severe label first.
+    """
+    scores = {**scores, **match_rules(sentence)}
 
-            results.append(
-                LabeledClause(
-                    text=sent,
-                    labels=detected_labels,
-                    confidences={lbl: round(scores.get(lbl, 0.0), 4) for lbl in scores},
-                    severity=round(severity, 4),
-                    explanation=explanation,
-                )
-            )
+    def severity_of(label: str) -> float:
+        """Weight a label's confidence by how harmful the pattern is."""
+        return _LABEL_SEVERITY.get(label, 0.0) * scores.get(label, 0.0)
 
-        return results
+    # "clean" cannot hold for a clause that also shows a pattern.
+    detected = sorted(
+        (lbl for lbl, score in scores.items() if score >= _THRESHOLD and lbl != "clean"),
+        key=severity_of,
+        reverse=True,
+    ) or ["clean"]
+    primary = detected[0]
+
+    return LabeledClause(
+        text=sentence,
+        labels=[NLPLabel(lbl) for lbl in detected],
+        confidences={lbl: round(score, 4) for lbl, score in scores.items()},
+        severity=round(severity_of(primary), 4),
+        explanation=_LABEL_EXPLANATIONS.get(primary, ""),
+        recommendation=_LABEL_RECOMMENDATIONS.get(primary),
+    )
 
 
 def _split_sentences(text: str) -> List[str]:

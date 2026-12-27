@@ -3,9 +3,9 @@
  *
  * Responsibilities:
  * 1. Extract visible T&C text and linked PDF URLs from the DOM
- * 2. Request a screenshot capture from the background worker
- * 3. POST both to the FastAPI backend at /analyze/full
- * 4. Inject a Shadow DOM floating overlay with the risk score and top patterns
+ * 2. Ask the background worker to screenshot and analyze the page
+ * 3. Inject a Shadow DOM floating overlay with the risk score and top patterns
+ * 4. Highlight the flagged clauses in the page on request
  */
 
 (async function () {
@@ -21,46 +21,31 @@
   }
   window.__dpd_content_script_loaded__ = true;
 
-  /**
-   * Load local html2canvas library from extension context
-   */
-  function loadHtml2Canvas() {
-    return new Promise((resolve) => {
-      if (window.html2canvas) {
-        resolve();
-        return;
-      }
-      const script = document.createElement("script");
-      script.src = chrome.runtime.getURL("lib/html2canvas.min.js");
-      script.onload = () => resolve();
-      script.onerror = () => {
-        console.warn("[DPD] Failed to load local html2canvas");
-        resolve();
-      };
-      (document.head || document.documentElement).appendChild(script);
-    });
-  }
-
   // ── 1. Extract text content ─────────────────────────────────────────────────
 
+  const TEXT_SELECTOR = "p, li, span, div.terms, div.tc, article, section";
+
   /**
-   * Extract all visible paragraph/list/span text from the page.
-   * @returns {string} Concatenated visible text content.
+   * Extract visible text from the page. Text inside an element that was already
+   * taken is skipped, so nested elements do not repeat it.
+   * @returns {string} Visible text, one block per line.
    */
   function extractText() {
-    const selectors = ["p", "li", "span", "div.terms", "div.tc", "article", "section"];
-    const seen = new Set();
-    const parts = [];
+    const taken = new WeakSet();
+    const parts = new Set();
 
-    document.querySelectorAll(selectors.join(",")).forEach((el) => {
+    document.querySelectorAll(TEXT_SELECTOR).forEach((el) => {
+      for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+        if (taken.has(parent)) return;
+      }
       const text = el.innerText?.trim();
-      if (text && text.length > 30 && !seen.has(text)) {
-        seen.add(text);
-        parts.push(text);
+      if (text && text.length > 30) {
+        taken.add(el);
+        parts.add(text);
       }
     });
 
-    return parts.join(" ").substring(0, 50000); // Cap at 50k chars
+    return [...parts].join("\n").substring(0, 50000); // Cap at 50k chars
   }
 
   /**
@@ -75,74 +60,24 @@
       .slice(0, 10);
   }
 
-  // ── 2. Capture screenshot ───────────────────────────────────────────────────
+  // ── 2. Shadow DOM overlay ───────────────────────────────────────────────────
 
-  /**
-   * Request a screenshot from the background service worker.
-   * @returns {Promise<string|null>} Base64 data URL or null on failure.
-   */
-  async function captureScreenshot() {
-    try {
-      const response = await chrome.runtime.sendMessage({ type: "CAPTURE_SCREENSHOT" });
-      if (response?.success && response.dataUrl) {
-        // Strip the data URL prefix to get raw base64
-        return response.dataUrl.replace(/^data:image\/\w+;base64,/, "");
-      }
-    } catch (e) {
-      console.warn("[DPD] Screenshot capture failed:", e.message);
-    }
-    return null;
+  /** Escape text for use in HTML. */
+  function esc(value) {
+    return String(value ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   }
-
-  // ── 3. Call the API ─────────────────────────────────────────────────────────
-
-  /**
-   * POST extracted data to the FastAPI backend for full analysis.
-   * @param {string} text - Extracted T&C text.
-   * @param {string|null} screenshotB64 - Base64 screenshot.
-   * @param {string[]} pdfUrls - Linked PDF URLs.
-   * @returns {Promise<object|null>} ScanResult or null on error.
-   */
-  async function analyzeFullPage(text, screenshotB64, pdfUrls) {
-    try {
-      const domain = window.location.hostname;
-      const response = await fetch(`${API_BASE}/analyze/full`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text,
-          screenshot_b64: screenshotB64,
-          domain,
-          pdf_urls: pdfUrls,
-          page_title: document.title,
-        }),
-      });
-
-      if (!response.ok) {
-        console.warn("[DPD] API error:", response.status);
-        return null;
-      }
-
-      const body = await response.json();
-      return body?.data || null;
-    } catch (e) {
-      console.warn("[DPD] API call failed:", e.message);
-      return null;
-    }
-  }
-
-  // ── 4. Shadow DOM overlay ───────────────────────────────────────────────────
 
   function injectOverlay(scanResult) {
+    document.getElementById(OVERLAY_HOST_ID)?.remove();
     const host = document.createElement("div");
     host.id = OVERLAY_HOST_ID;
     host.style.cssText = "position:fixed;top:0;right:0;z-index:2147483647;pointer-events:none;";
     document.body.appendChild(host);
 
-    const shadow = host.attachShadow({ mode: "open" });
+    const shadow = host.attachShadow({ mode: "closed" });
 
     const { risk_score, top_patterns, scan_id } = scanResult;
-    const isHighRisk = risk_score.score >= 7;
+    const isHighRisk = ["high", "critical"].includes(risk_score.level);
     
     // Determine level colors based on css variables later, or inline
     const levelColor = {
@@ -160,8 +95,9 @@
         return `<div class="pattern-item">
           <svg class="pattern-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
           <div class="pattern-content">
-            <span class="pattern-label">${_humanize(label)}</span>
-            <p class="pattern-desc">${explanation}</p>
+            <span class="pattern-label">${esc(_humanize(label))}</span>
+            <p class="pattern-desc">${esc(explanation)}</p>
+            ${p.recommendation ? `<p class="pattern-desc"><strong>What you can do:</strong> ${esc(p.recommendation)}</p>` : ""}
           </div>
         </div>`;
       })
@@ -379,15 +315,15 @@
       <div class="dpd-card" id="dpd-main">
         <div class="dpd-header">
           <div class="dpd-title">DeceptiScan</div>
-          <button class="dpd-close" id="dpd-close">
+          <button class="dpd-close" id="dpd-close" aria-label="Close">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
         </div>
 
         <div class="dpd-score-section">
-          <div class="dpd-score-ring">${risk_score.score}/10</div>
-          <div class="dpd-risk-text">${isHighRisk ? 'High Risk Detected' : 'Moderate Risk Detected'}</div>
-          <div class="dpd-scan-text">Scanning financial integrity of this page...</div>
+          <div class="dpd-score-ring">${Number(risk_score.score)}</div>
+          <div class="dpd-risk-text">${esc(_humanize(risk_score.level))} Risk</div>
+          <div class="dpd-scan-text">Score out of 10</div>
         </div>
 
         ${top_patterns && top_patterns.length > 0 ? `
@@ -396,9 +332,10 @@
         </div>` : ""}
 
         <div class="dpd-footer">
+          <button class="dpd-btn-primary" id="dpd-highlight-btn">Highlight on Page</button>
           <button class="dpd-btn-primary" id="dpd-report-btn">See Full Report →</button>
           <button class="dpd-dismiss-btn" id="dpd-dismiss-btn">Dismiss</button>
-          <div class="dpd-branding">Secured by DeceptiScan AI • v2.4.0</div>
+          <div class="dpd-branding">DeceptiScan v${chrome.runtime.getManifest().version}</div>
         </div>
       </div>
     `;
@@ -407,7 +344,11 @@
     shadow.getElementById("dpd-close").addEventListener("click", () => host.remove());
     shadow.getElementById("dpd-dismiss-btn").addEventListener("click", () => host.remove());
     shadow.getElementById("dpd-report-btn").addEventListener("click", () => {
-      window.open(`${API_BASE}/report/pdf/${scan_id}`, "_blank");
+      window.open(`${API_BASE}/report/html/${encodeURIComponent(scan_id)}`, "_blank", "noopener");
+    });
+    shadow.getElementById("dpd-highlight-btn").addEventListener("click", (e) => {
+      const count = highlightClauses(scanResult);
+      e.target.textContent = count ? `Highlighted ${count}` : "No matching text on this page";
     });
   }
 
@@ -417,7 +358,7 @@
     host.style.cssText = "position:fixed;top:0;right:0;z-index:2147483647;pointer-events:none;";
     document.body.appendChild(host);
 
-    const shadow = host.attachShadow({ mode: "open" });
+    const shadow = host.attachShadow({ mode: "closed" });
     shadow.innerHTML = `
       <style>
         :host {
@@ -489,90 +430,116 @@
       .replace(/\b\w/g, (c) => c.toUpperCase());
   }
 
-  // ── Message listeners (registered before any early-return guards) ──────────────────────
+  // ── 3. Highlight flagged clauses ───────────────────────────────────────────
 
-  /** True while a runScan() call is in-flight — prevents parallel scans. */
-  let _scanInProgress = false;
+  const HIGHLIGHT_ATTR = "data-dpd-highlight";
 
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.type === "CLEAR_OVERLAY") {
-      document.getElementById(OVERLAY_HOST_ID)?.remove();
-    }
-    if (message.type === "INJECT_OVERLAY") {
-      // Popup sent a fresh result — inject the overlay immediately.
-      const existing = document.getElementById(OVERLAY_HOST_ID);
-      if (existing) existing.remove();
-      if (message.result && (message.result.risk_score?.score ?? 0) > 2) {
-        injectOverlay(message.result);
-      }
-    }
-    if (message.type === "TRIGGER_SCAN") {
-      // If a scan is already running, reply immediately so the popup doesn't hang.
-      if (_scanInProgress) {
-        sendResponse({ success: false, error: "Scan already in progress on this page" });
-        return true;
-      }
-      _scanInProgress = true;
-      // Popup requested a manual scan — run the full pipeline regardless of page type
-      runScan()
-        .then((result) => {
-          sendResponse({ success: !!result, result });
-        })
-        .catch((err) => {
-          sendResponse({ success: false, error: err.message });
-        })
-        .finally(() => {
-          _scanInProgress = false;
-        });
-      return true; // keep channel open for async response
-    }
-  });
+  /** Undo highlightClauses(). */
+  function clearHighlights() {
+    document.querySelectorAll(`[${HIGHLIGHT_ATTR}]`).forEach((el) => {
+      el.style.outline = el.getAttribute(HIGHLIGHT_ATTR);
+      el.removeAttribute(HIGHLIGHT_ATTR);
+    });
+  }
 
   /**
-   * Core scan pipeline — extracted so it can be called on auto-scan or on demand.
-   * @returns {Promise<object|null>} The scan result or null.
+   * Outline the smallest element around each flagged clause and scroll to the first.
+   * @param {object} scanResult - A ScanResult.
+   * @returns {number} How many elements were outlined.
+   */
+  function highlightClauses(scanResult) {
+    clearHighlights();
+    const normalize = (text) => (text || "").replace(/\s+/g, " ").trim();
+    const flagged = (scanResult?.nlp_results || []).filter((c) => !c.labels.includes("clean"));
+    const candidates = [...document.querySelectorAll(`${TEXT_SELECTOR}, div, td`)]
+      .map((el) => ({ el, text: normalize(el.textContent) }))
+      .filter((c) => c.text.length >= 20)
+      .sort((a, b) => a.text.length - b.text.length);
+
+    const found = new Set();
+    for (const clause of flagged) {
+      const needle = normalize(clause.text).slice(0, 200);
+      const match = candidates.find((c) => c.text.includes(needle) && c.el.getClientRects().length);
+      if (match) found.add(match.el);
+    }
+    found.forEach((el) => {
+      el.setAttribute(HIGHLIGHT_ATTR, el.style.outline);
+      el.style.outline = "3px solid #EA580C";
+    });
+    [...found].sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0]
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    return found.size;
+  }
+
+  // ── 4. Scanning ─────────────────────────────────────────────────────────────
+
+  /** The scan in progress, shared by everyone who asks for one. */
+  let currentScan = null;
+
+  function startScan() {
+    currentScan ??= runScan().finally(() => { currentScan = null; });
+    return currentScan;
+  }
+
+  /**
+   * Extract, analyze and show the overlay if the user's settings ask for it.
+   * @returns {Promise<object>} The scan result.
+   * @throws {Error} With a message fit for the user.
    */
   async function runScan() {
-    // Guard: don't stack multiple overlays
-    const existingHost = document.getElementById(OVERLAY_HOST_ID);
-    if (existingHost) existingHost.remove();
+    // Remove our own marks first, so they are not in the screenshot.
+    document.getElementById(OVERLAY_HOST_ID)?.remove();
+    clearHighlights();
 
-    const loadingHost = injectLoadingOverlay();
+    const text = extractText();
+    if (text.length < 50) throw new Error("Not enough text on this page to analyze");
+
+    const response = chrome.runtime.sendMessage({
+      type: "SCAN_PAGE",
+      page: {
+        text,
+        domain: window.location.hostname,
+        pdf_urls: extractPdfUrls(),
+        page_title: document.title.slice(0, 500),
+      },
+    });
+    // The screenshot is taken first; show progress only once that is done.
+    const loadingTimer = setTimeout(injectLoadingOverlay, 1000);
     try {
-      await loadHtml2Canvas();
-      const text = extractText();
-      const pdfUrls = extractPdfUrls();
-      const screenshotB64 = await captureScreenshot();
-
-      if (!text || text.length < 50) {
-        loadingHost.remove();
-        return null;
+      const { success, result, error } = await response;
+      if (!success || !result) throw new Error(error || "The scan returned no result");
+      clearTimeout(loadingTimer);
+      document.getElementById(OVERLAY_HOST_ID)?.remove();
+      const settings = await chrome.storage.local.get({ settingOverlayToggle: true, settingRiskThreshold: "3" });
+      if (settings.settingOverlayToggle && result.risk_score.score >= Number(settings.settingRiskThreshold)) {
+        injectOverlay(result);
       }
-
-      const scanResult = await analyzeFullPage(text, screenshotB64, pdfUrls);
-      loadingHost.remove();
-
-      if (scanResult) {
-        chrome.runtime.sendMessage({
-          type: "STORE_SCAN_RESULT",
-          domain: window.location.hostname,
-          result: scanResult,
-        });
-        if (scanResult.risk_score?.score > 2) {
-          injectOverlay(scanResult);
-        }
-      }
-      return scanResult;
+      return result;
     } catch (err) {
-      loadingHost.remove();
-      console.error("[DPD] Content script error:", err);
-      return null;
+      clearTimeout(loadingTimer);
+      document.getElementById(OVERLAY_HOST_ID)?.remove();
+      throw err;
     }
   }
 
-  // ── Auto-scan: only for financial pages ─────────────────────────────────────────────────
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message.type === "CLEAR_OVERLAY") {
+      document.getElementById(OVERLAY_HOST_ID)?.remove();
+    }
+    if (message.type === "HIGHLIGHT") {
+      sendResponse({ count: highlightClauses(message.result) });
+    }
+    if (message.type === "TRIGGER_SCAN") {
+      startScan()
+        .then((result) => sendResponse({ success: true, result }))
+        .catch((err) => sendResponse({ success: false, error: err.message }));
+      return true; // keep channel open for async response
+    }
+    return false;
+  });
 
-  // Keywords to match against the URL/domain for auto-scan triggering
+  // ── Auto-scan: only for financial pages ─────────────────────────────────────
+
   const URL_KEYWORDS = [
     "loan", "credit", "insurance", "invest", "bank", "finance",
     "bajaj", "hdfc", "icici", "paytm", "zerodha", "groww", "policy",
@@ -580,39 +547,26 @@
     "kuvera", "policybazaar",
   ];
 
-  // Keywords to match against page body text
+  // Single words such as "terms" appear on most sites, so several are required.
   const BODY_KEYWORDS = [
     "credit", "card", "loan", "mortgage", "insurance", "invest",
     "bank", "finance", "terms", "conditions", "agreement",
   ];
+  const MIN_BODY_KEYWORDS = 4;
 
-  const currentUrl = window.location.href.toLowerCase();
-  const currentDomain = window.location.hostname.toLowerCase();
-  const isUrlMatch = URL_KEYWORDS.some((kw) => currentUrl.includes(kw) || currentDomain.includes(kw));
+  const { settingAutoScan } = await chrome.storage.local.get({ settingAutoScan: true });
+  if (!settingAutoScan) return;
 
+  // A page asking for a password may show private data. Scan it only on request.
+  if (document.querySelector('input[type="password"]')) return;
+
+  const address = (window.location.hostname + window.location.pathname).toLowerCase();
   const pageText = document.body?.innerText?.toLowerCase() || "";
-  const isBodyMatch = BODY_KEYWORDS.some((kw) => pageText.includes(kw));
+  const isFinancialPage =
+    URL_KEYWORDS.some((kw) => address.includes(kw)) ||
+    BODY_KEYWORDS.filter((kw) => pageText.includes(kw)).length >= MIN_BODY_KEYWORDS;
 
-  const isFinancialPage = isUrlMatch || isBodyMatch;
-
-  const [forceScan, autoScanEnabled] = await new Promise((resolve) => {
-    chrome.storage.local.get({ forceScan: false, settingAutoScan: true }, (data) => {
-      resolve([data.forceScan, data.settingAutoScan]);
-    });
-  });
-
-  if (forceScan) {
-    chrome.storage.local.remove("forceScan");
+  if (isFinancialPage) {
+    startScan().catch((err) => console.warn("[DPD] Auto-scan failed:", err.message));
   }
-
-  if (!forceScan && (!isFinancialPage || !autoScanEnabled)) {
-    console.log("[DPD] Skipping auto-scan. isFinancial:", isFinancialPage, "autoScanEnabled:", autoScanEnabled);
-    // Message listener is already registered above — manual scans will still work.
-    return;
-  }
-
-  console.log("[DPD] Financial page detected, starting auto-scan...", currentDomain);
-
-  // Auto-scan: reuse the runScan pipeline
-  await runScan();
 })();

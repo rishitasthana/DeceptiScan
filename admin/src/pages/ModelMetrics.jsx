@@ -1,6 +1,7 @@
 import React from "react";
 import { useApi } from "../hooks/useApi";
 import { api } from "../api/client";
+import Status from "../components/Status";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid,
   Tooltip, Legend, ResponsiveContainer,
@@ -37,6 +38,15 @@ function avgF1(metricsObj) {
 }
 
 function MetricsSection({ title, tag, metrics }) {
+  if (Object.keys(metrics).length === 0) {
+    return (
+      <div className="bento-card">
+        <span className="card-title">{title}</span>
+        <Status empty="This model has not been evaluated yet." />
+      </div>
+    );
+  }
+
   const data = Object.entries(metrics).map(([label, m]) => ({
     label: label.replace(/_/g, " "),
     precision: m.precision,
@@ -107,7 +117,7 @@ function MetricsSection({ title, tag, metrics }) {
 }
 
 export default function ModelMetrics() {
-  const { data, loading, error: _error, refetch } = useApi(() => api.getMetrics());
+  const { data, loading, error, refetch } = useApi(() => api.getMetrics());
 
   const nlpMetrics = data?.data?.nlp_metrics || {};
   const cvMetrics  = data?.data?.cv_metrics  || {};
@@ -136,11 +146,11 @@ export default function ModelMetrics() {
       {/* Summary cards */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 16 }}>
         <div className="bento-card">
-          <div style={{ fontSize: 32, fontWeight: 700, color: "var(--text-primary)" }}>{(nlpF1 * 100).toFixed(1)}%</div>
+          <div style={{ fontSize: 32, fontWeight: 700, color: "var(--text-primary)" }}>{nlpF1 ? `${(nlpF1 * 100).toFixed(1)}%` : "—"}</div>
           <div className="text-secondary" style={{ fontSize: 13, fontWeight: 500, marginTop: 4 }}>NLP Avg. F1</div>
         </div>
         <div className="bento-card">
-          <div style={{ fontSize: 32, fontWeight: 700, color: "var(--text-primary)" }}>{(cvF1 * 100).toFixed(1)}%</div>
+          <div style={{ fontSize: 32, fontWeight: 700, color: "var(--text-primary)" }}>{cvF1 ? `${(cvF1 * 100).toFixed(1)}%` : "—"}</div>
           <div className="text-secondary" style={{ fontSize: 13, fontWeight: 500, marginTop: 4 }}>CV Avg. F1</div>
         </div>
         <div className="bento-card">
@@ -153,13 +163,9 @@ export default function ModelMetrics() {
         </div>
       </div>
 
-      {loading && (
-        <div className="flex-center" style={{ padding: 40 }}>
-          <div className="spinner" />
-        </div>
-      )}
+      <Status loading={loading && !data} error={error} onRetry={refetch} />
 
-      {!loading && (
+      {data && !error && (
         <>
           <MetricsSection
             title="NLP Model — Legal-BERT"
@@ -181,7 +187,7 @@ export default function ModelMetrics() {
               <strong style={{ color: "var(--text-primary)" }}>Tip:</strong> To update metrics, run 
               <code style={{ background: "rgba(255,255,255,0.05)", padding: "2px 6px", borderRadius: 4, margin: "0 4px", border: "1px solid var(--border)" }}>python ml/nlp/evaluate.py</code> and 
               <code style={{ background: "rgba(255,255,255,0.05)", padding: "2px 6px", borderRadius: 4, margin: "0 4px", border: "1px solid var(--border)" }}>python ml/cv/evaluate.py</code> 
-              after training, then restart the backend.
+              after training.
             </div>
           </div>
         </>

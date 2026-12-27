@@ -2,17 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+from html import escape
+from pathlib import Path
+
 import structlog
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse, Response
 
 from app.database import col_scan_history
 from app.models.scan import ScanResult
-from app.services.pdf_service import generate_pdf_report
+from app.services.pdf_service import PdfUnavailableError, generate_pdf_report
 
 router = APIRouter(prefix="/report", tags=["Reports"])
 logger = structlog.get_logger(__name__)
 
+
+# Reports need no login: the random scan ID in the URL is what grants access.
+_REPORT_CSP = (
+    "default-src 'none'; "
+    "style-src 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src https://fonts.gstatic.com; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+_WEIGHTS_DIR = Path(__file__).resolve().parents[3] / "ml" / "weights"
 
 # ── HTML Report (public, no auth required) ────────────────────────────────────
 
@@ -112,6 +126,8 @@ _HTML_REPORT = """<!DOCTYPE html>
   }}
   .pattern-explanation {{ font-size: 13px; color: var(--muted); line-height: 1.5; font-weight: 500; }}
 
+  .pattern-advice {{ font-size: 13px; line-height: 1.5; margin-top: 8px; color: var(--text); }}
+
   /* Sub-score bars */
   .score-bars {{ display: flex; flex-direction: column; gap: 12px; margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--border); }}
   .bar-row {{ display: flex; align-items: center; gap: 12px; }}
@@ -208,6 +224,13 @@ def _humanize(s: str) -> str:
     return s.replace("_", " ").title()
 
 
+def _advice(text: str | None) -> str:
+    """Render the "what you can do" line of a pattern card."""
+    if not text:
+        return ""
+    return f'<div class="pattern-advice"><strong>What you can do:</strong> {escape(text)}</div>'
+
+
 def _build_html_report(scan: ScanResult) -> str:
     """Render the scan result into a self-contained HTML report string.
 
@@ -218,23 +241,28 @@ def _build_html_report(scan: ScanResult) -> str:
         Fully-rendered HTML string.
     """
     level = scan.risk_score.level.lower()
-    nlp_results = [c for c in scan.nlp_results if "clean" not in [str(l) for l in c.labels]]
-    cv_results = [p for p in scan.cv_results if str(p.label) != "clean"]
+    if level not in ("low", "medium", "high", "critical"):
+        level = "low"
+    nlp_results = [c for c in scan.nlp_results if any(lbl.value != "clean" for lbl in c.labels)]
+    cv_results = [p for p in scan.cv_results if p.label.value != "clean"]
 
     # ── NLP section ───────────────────────────────────────────
     if nlp_results:
         cards = []
         for clause in sorted(nlp_results, key=lambda c: c.severity, reverse=True):
             c_level = _sev_to_level(clause.severity)
-            label_str = ", ".join(_humanize(str(l)) for l in clause.labels if str(l) != "clean") or "Unknown"
+            label_str = ", ".join(
+                _humanize(lbl.value) for lbl in clause.labels if lbl.value != "clean"
+            )
             cards.append(f"""
             <div class="pattern-card {c_level}">
               <div class="pattern-header">
                 <div class="pattern-name">{label_str}</div>
                 <span class="sev-pill badge-{c_level}">{c_level} · {clause.severity:.0%}</span>
               </div>
-              <div class="pattern-text">{clause.text[:300]}</div>
-              <div class="pattern-explanation">{clause.explanation or ""}</div>
+              <div class="pattern-text">{escape(clause.text[:300])}</div>
+              <div class="pattern-explanation">{escape(clause.explanation or "")}</div>
+              {_advice(clause.recommendation)}
             </div>""")
         nlp_section = f"""
         <div class="section-title">T&amp;C Clause Analysis ({len(nlp_results)} patterns)</div>
@@ -252,10 +280,11 @@ def _build_html_report(scan: ScanResult) -> str:
             cards.append(f"""
             <div class="pattern-card {c_level}">
               <div class="pattern-header">
-                <div class="pattern-name">{_humanize(str(pat.label))}</div>
+                <div class="pattern-name">{_humanize(pat.label.value)}</div>
                 <span class="sev-pill badge-{c_level}">{c_level} · {pat.confidence:.0%} confidence</span>
               </div>
-              <div class="pattern-explanation">{pat.description}</div>
+              <div class="pattern-explanation">{escape(pat.description)}</div>
+              {_advice(pat.recommendation)}
             </div>""")
         cv_section = f"""
         <div class="section-title">UI / Visual Pattern Analysis ({len(cv_results)} patterns)</div>
@@ -273,9 +302,9 @@ def _build_html_report(scan: ScanResult) -> str:
     cv_pct = min(scan.risk_score.cv_score * 10, 100)
 
     return _HTML_REPORT.format(
-        domain=scan.domain,
-        title=scan.page_title or scan.domain,
-        scan_id=scan.scan_id,
+        domain=escape(scan.domain),
+        title=escape(scan.page_title or scan.domain),
+        scan_id=escape(scan.scan_id),
         scanned_at=scanned_at_str,
         level=level,
         score=round(scan.risk_score.score, 1),
@@ -291,9 +320,24 @@ def _build_html_report(scan: ScanResult) -> str:
     )
 
 
+async def _load_scan(scan_id: str) -> ScanResult:
+    """Fetch a stored scan or raise 404.
+
+    Args:
+        scan_id: UUID of the scan.
+
+    Returns:
+        The stored ScanResult.
+    """
+    doc = await col_scan_history().find_one({"scan_id": scan_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    return ScanResult(**doc)
+
+
 @router.get("/html/{scan_id}", response_class=HTMLResponse)
 async def get_html_report(scan_id: str) -> HTMLResponse:
-    """Return a beautiful HTML report for a completed scan. No auth required.
+    """Return an HTML report for a completed scan.
 
     Args:
         scan_id: UUID of the scan to report on.
@@ -301,24 +345,15 @@ async def get_html_report(scan_id: str) -> HTMLResponse:
     Returns:
         Fully rendered HTML page.
     """
-    try:
-        doc = await col_scan_history().find_one({"scan_id": scan_id}, {"_id": 0})
-        if not doc:
-            raise HTTPException(status_code=404, detail=f"Scan not found: {scan_id}")
-        scan = ScanResult(**doc)
-        html = _build_html_report(scan)
-        logger.info("HTML report generated", scan_id=scan_id)
-        return HTMLResponse(content=html)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error("HTML report failed", scan_id=scan_id, error=str(exc))
-        raise HTTPException(status_code=500, detail=str(exc))
+    scan = await _load_scan(scan_id)
+    return HTMLResponse(
+        content=_build_html_report(scan), headers={"Content-Security-Policy": _REPORT_CSP}
+    )
 
 
 @router.get("/pdf/{scan_id}", response_class=Response)
 async def get_pdf_report(scan_id: str) -> Response:
-    """Return a PDF report for a completed scan. No auth required.
+    """Return a PDF report for a completed scan.
 
     Args:
         scan_id: UUID of the scan to report on.
@@ -326,50 +361,34 @@ async def get_pdf_report(scan_id: str) -> Response:
     Returns:
         PDF file bytes.
     """
+    scan = await _load_scan(scan_id)
     try:
-        doc = await col_scan_history().find_one({"scan_id": scan_id}, {"_id": 0})
-        if not doc:
-            raise HTTPException(status_code=404, detail=f"Scan not found: {scan_id}")
-        scan = ScanResult(**doc)
         pdf_bytes = await generate_pdf_report(scan)
-        return Response(content=pdf_bytes, media_type="application/pdf")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error("PDF report failed", scan_id=scan_id, error=str(exc))
-        raise HTTPException(status_code=500, detail=str(exc))
+    except PdfUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return Response(content=pdf_bytes, media_type="application/pdf")
+
+
+def _read_metrics() -> dict:
+    """Read the metrics files written by the ml/ evaluation scripts."""
+    metrics: dict = {}
+    for model_type in ("nlp", "cv"):
+        path = _WEIGHTS_DIR / f"{model_type}_model" / "metrics.json"
+        try:
+            metrics[f"{model_type}_metrics"] = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            metrics[f"{model_type}_metrics"] = {}
+    return metrics
 
 
 @router.get("/metrics")
 async def get_model_metrics() -> dict:
     """Return model performance metrics (precision, recall, F1 per label).
 
-    Reads from the metrics JSON files produced by ml/nlp/evaluate.py and ml/cv/evaluate.py.
-    Falls back to mock metrics if files are not found.
+    A model that has not been evaluated has an empty dict, not made-up zeros.
 
     Returns:
         Standard API response with nlp_metrics and cv_metrics dicts.
     """
-    import json
-    import os
-
-    metrics: dict = {"nlp_metrics": {}, "cv_metrics": {}}
-
-    for model_type in ["nlp", "cv"]:
-        path = f"../ml/weights/{model_type}_model/metrics.json"
-        if os.path.exists(path):
-            with open(path) as f:
-                metrics[f"{model_type}_metrics"] = json.load(f)
-        else:
-            labels = (
-                ["fee_burial", "auto_renewal_trap", "urgency_language", "ambiguous_opt_out", "misleading_free", "clean"]
-                if model_type == "nlp"
-                else ["pre_checked_consent", "hidden_unsubscribe", "misleading_cta_color", "small_print_placement", "clean"]
-            )
-            metrics[f"{model_type}_metrics"] = {
-                lbl: {"precision": 0.0, "recall": 0.0, "f1": 0.0}
-                for lbl in labels
-            }
-
+    metrics = await asyncio.to_thread(_read_metrics)
     return {"data": metrics, "error": None, "status_code": 200}
-

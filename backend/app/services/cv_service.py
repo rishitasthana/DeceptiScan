@@ -6,11 +6,12 @@ import base64
 import io
 import os
 import json
+import threading
+import warnings
 from typing import List
 
 import structlog
 
-from app.config import get_settings
 from app.models.scan import CVLabel, UIPattern
 
 logger = structlog.get_logger(__name__)
@@ -35,6 +36,18 @@ _LABEL_SEVERITY: dict[str, float] = {
 
 _LABELS = [lbl.value for lbl in CVLabel]
 _THRESHOLD = 0.5
+_MAX_PIXELS = 40_000_000  # larger than an 8K screenshot
+
+_LABEL_RECOMMENDATIONS: dict[str, str] = {
+    "pre_checked_consent": "Untick every box you did not choose yourself before you continue.",
+    "hidden_unsubscribe": "Find the cancellation steps before signing up, and save a copy of them.",
+    "misleading_cta_color": "Read both buttons. The one you want may be the plain or grey one.",
+    "small_print_placement": "Zoom in and read the small print near the price and the button.",
+}
+
+
+class InvalidImageError(ValueError):
+    """The supplied screenshot could not be accepted as an image."""
 
 
 class CVPredictor:
@@ -48,6 +61,7 @@ class CVPredictor:
         self._model = None
         self._transform = None
         self._loaded = False
+        self._lock = threading.Lock()
 
     def _try_load(self) -> bool:
         """Attempt to load model weights. Returns True if successful."""
@@ -88,7 +102,7 @@ class CVPredictor:
             )
             
             # Load state dict
-            state = torch.load(model_path, map_location="cpu")
+            state = torch.load(model_path, map_location="cpu", weights_only=True)
             self._model.load_state_dict(state)
             self._model.eval()
             
@@ -157,13 +171,28 @@ class CVPredictor:
 
         Returns:
             List of detected UIPattern objects.
+
+        Raises:
+            InvalidImageError: If the input is not an acceptable image.
         """
         from PIL import Image
 
-        image_bytes = base64.b64decode(image_b64)
-        image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        try:
+            image_bytes = base64.b64decode(image_b64, validate=True)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                # Only the formats the extension sends; the header is read before any pixels.
+                opened = Image.open(io.BytesIO(image_bytes), formats=("PNG", "JPEG"))
+            if opened.width * opened.height > _MAX_PIXELS:
+                raise InvalidImageError("Screenshot dimensions are too large")
+            image = opened.convert("RGB")
+        except InvalidImageError:
+            raise
+        except Exception as exc:
+            raise InvalidImageError("Screenshot is not a valid PNG or JPEG image") from exc
 
-        use_real = self._try_load()
+        with self._lock:
+            use_real = self._try_load()
         scores = self._real_predict(image) if use_real else self._mock_predict(image)
 
         detected: List[UIPattern] = []
@@ -176,6 +205,7 @@ class CVPredictor:
                         confidence=round(confidence, 4),
                         severity=round(severity, 4),
                         description=_LABEL_DESCRIPTIONS.get(label, ""),
+                        recommendation=_LABEL_RECOMMENDATIONS.get(label),
                     )
                 )
 

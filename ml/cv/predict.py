@@ -36,7 +36,7 @@ class CVPredictor:
             nn.Dropout(0.3),
             nn.Linear(model.fc.in_features, _NUM_CLASSES),
         )
-        model.load_state_dict(torch.load(model_path, map_location="cpu"))
+        model.load_state_dict(torch.load(model_path, map_location="cpu", weights_only=True))
         model.eval()
 
         self.model = model
