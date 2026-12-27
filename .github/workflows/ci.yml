@@ -9,6 +9,9 @@ on:
 # ─────────────────────────────────────────────────────────────────────────────
 # Job 1 – Backend (FastAPI / Python)
 # ─────────────────────────────────────────────────────────────────────────────
+permissions:
+  contents: read
+
 jobs:
   backend:
     name: Backend – Lint & Test
@@ -39,16 +42,14 @@ jobs:
           flake8 app --max-line-length=120 --count --exit-zero --statistics
 
       - name: Run pytest
-        env:
-          MONGODB_URL: mongodb://localhost:27017
-          REDIS_URL: redis://localhost:6379
-          SECRET_KEY: ci-test-secret-key
-          PINECONE_API_KEY: dummy
-          AWS_ACCESS_KEY_ID: dummy
-          AWS_SECRET_ACCESS_KEY: dummy
-          AWS_S3_BUCKET: dummy
-          ENVIRONMENT: test
         run: pytest --tb=short -q
+
+      - name: Check dependencies for known vulnerabilities
+        # Reported, not enforced: a new advisory should not block unrelated work.
+        continue-on-error: true
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements.txt --no-deps --disable-pip
 
   # ───────────────────────────────────────────────────────────────────────────
   # Job 2 – Admin UI (React + Vite)
@@ -65,10 +66,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: admin/package-lock.json
 
@@ -80,3 +81,7 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+      - name: Check dependencies for known vulnerabilities
+        continue-on-error: true
+        run: npm audit --audit-level=high

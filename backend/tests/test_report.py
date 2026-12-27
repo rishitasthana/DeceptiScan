@@ -3,20 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 from unittest.mock import AsyncMock, patch
 
-from app.main import app
-
-
-@pytest.fixture
-async def client():
-    """Async test client for the FastAPI app."""
-    from app.routers.auth import verify_token
-    app.dependency_overrides[verify_token] = lambda: {"sub": "test@example.com"}
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        yield ac
-    app.dependency_overrides.clear()
 
 
 @pytest.mark.asyncio
@@ -65,3 +53,20 @@ async def test_get_pdf_success(client):
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/pdf"
+
+
+@pytest.mark.asyncio
+async def test_pdf_renders_without_loading_resources(scan_doc):
+    """The real PDF engine renders the template (needs WeasyPrint's system libraries)."""
+    from app.models.scan import ScanResult
+    from app.services.pdf_service import PdfUnavailableError, generate_pdf_report
+
+    scan_doc["nlp_results"] = [{
+        "text": "<img src='http://127.0.0.1:1/x.png'> A fee applies.",
+        "labels": ["fee_burial"], "severity": 0.9, "recommendation": "Ask for the total cost.",
+    }]
+    try:
+        pdf = await generate_pdf_report(ScanResult(**scan_doc))
+    except PdfUnavailableError:
+        pytest.skip("WeasyPrint system libraries are not installed")
+    assert pdf.startswith(b"%PDF")

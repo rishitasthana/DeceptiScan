@@ -5,7 +5,6 @@ in-memory store using cosine similarity — no external vector DB required.
 """
 
 import uuid
-from datetime import datetime, UTC
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -155,7 +154,6 @@ def upsert_clauses(
         logger.warning("Vector store not initialized — skipping upsert")
         return
 
-    settings = get_settings()
     ids = [str(uuid.uuid4()) for _ in embeddings]
     meta = metadata or [{} for _ in embeddings]
 
@@ -168,7 +166,11 @@ def upsert_clauses(
         )
     else:
         # Pinecone
-        vectors = [(id_, emb, m) for id_, emb, m in zip(ids, embeddings, meta)]
+        # The text goes into the metadata, because that is where queries read it from.
+        vectors = [
+            (id_, emb, {**m, "text": text})
+            for id_, emb, m, text in zip(ids, embeddings, meta, texts)
+        ]
         _vector_store.upsert(vectors=vectors)
 
 
@@ -185,8 +187,6 @@ def query_clauses(query_embedding: List[float], top_k: int = 5) -> List[Dict]:
     if _vector_store is None:
         logger.warning("Vector store not initialized — returning empty results")
         return []
-
-    settings = get_settings()
 
     if isinstance(_vector_store, InMemoryVectorStore):
         results = _vector_store.query(

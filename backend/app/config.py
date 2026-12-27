@@ -1,10 +1,16 @@
 """Application configuration using pydantic-settings."""
 
+import secrets
 from functools import lru_cache
 from typing import List
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+# Values that have been published in this repository and must never protect a deployment.
+_PUBLIC_SECRETS = {"", "dev-secret-change-me", "super-secret-key-change-me"}
+_LOCAL_ENVS = {"development", "dev", "local", "test"}
 
 
 class Settings(BaseSettings):
@@ -20,7 +26,14 @@ class Settings(BaseSettings):
     # ── App ───────────────────────────────────────────────
     app_env: str = "development"
     log_level: str = "INFO"
-    cors_origins: List[str] = ["*"]
+    cors_origins: List[str] = ["http://localhost:5173"]
+    allowed_hosts: List[str] = ["localhost", "127.0.0.1", "[::1]"]
+
+    # ── Request limits ────────────────────────────────────
+    max_body_bytes: int = Field(default=16 * 1024 * 1024, gt=0)
+    analyze_rate_per_minute: int = Field(default=30, gt=0)
+    auth_rate_per_minute: int = Field(default=10, gt=0)
+    report_rate_per_minute: int = Field(default=10, gt=0)
 
     # ── MongoDB ───────────────────────────────────────────
     mongo_uri: str = "mongodb://localhost:27017"
@@ -57,8 +70,27 @@ class Settings(BaseSettings):
     cv_weight: float = Field(default=0.4, ge=0.0, le=1.0)
 
     # ── Auth ──────────────────────────────────────────────
-    admin_api_key: str = "dev-secret-change-me"
-    jwt_secret: str = "super-secret-key-change-me"
+    # An empty admin key disables the admin endpoints.
+    admin_api_key: str = ""
+    jwt_secret: str = ""
+
+    @property
+    def is_local(self) -> bool:
+        """Return True when running on a developer machine or in tests."""
+        return self.app_env.strip().lower() in _LOCAL_ENVS
+
+    @model_validator(mode="after")
+    def _check_secrets(self) -> "Settings":
+        """Refuse weak secrets when deployed; use a throwaway JWT secret locally."""
+        if self.is_local:
+            if self.jwt_secret in _PUBLIC_SECRETS:
+                self.jwt_secret = secrets.token_urlsafe(48)
+            return self
+        if self.jwt_secret in _PUBLIC_SECRETS or len(self.jwt_secret) < 32:
+            raise ValueError("JWT_SECRET must be a private value of at least 32 characters")
+        if self.admin_api_key in _PUBLIC_SECRETS or len(self.admin_api_key) < 24:
+            raise ValueError("ADMIN_API_KEY must be a private value of at least 24 characters")
+        return self
 
 
 @lru_cache

@@ -15,7 +15,7 @@
         </div>
         <h1 class="title">DeceptiScan</h1>
       </div>
-      <button class="header-settings" id="btn-header-settings">
+      <button class="header-settings" id="btn-header-settings" aria-label="Settings">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
       </button>
     </header>
@@ -60,6 +60,8 @@
           </div>
         </div>
 
+        <p id="community-warning" class="hidden" role="status" style="margin: 0 20px 12px; font-size: 12px; color: var(--high-text);"></p>
+
         <div id="patterns-container" class="hidden">
           <h2 class="patterns-header">Detected Patterns</h2>
           <div class="patterns-list" id="patterns-list"></div>
@@ -69,6 +71,12 @@
           <button class="btn btn-primary" id="view-report-btn">
             View Full Report
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>
+          </button>
+        </div>
+
+        <div class="actions" style="padding: 0 20px 8px 20px;">
+          <button class="btn" id="btn-highlight" style="background: var(--surface-color); border: 1px solid var(--border-color); color: var(--text-primary);">
+            Highlight on Page
           </button>
         </div>
 
@@ -118,18 +126,21 @@
                 <option value="urgency_language">Urgency Language</option>
                 <option value="ambiguous_opt_out">Ambiguous Opt Out</option>
                 <option value="misleading_free">Misleading Free</option>
+                <option value="confirmshaming">Confirmshaming</option>
+                <option value="forced_arbitration">Forced Arbitration</option>
+                <option value="unilateral_changes">Unilateral Changes</option>
+                <option value="third_party_sharing">Third Party Sharing</option>
+                <option value="pre_checked_consent">Pre-checked Consent</option>
+                <option value="hidden_unsubscribe">Hidden Unsubscribe</option>
               </select>
             </div>
             <div>
               <label style="font-size: 11px; font-weight: 600; color: var(--text-secondary);">DESCRIPTION</label>
-              <input type="text" id="flag-description" placeholder="e.g. Hidden subscription fee in checkout" required style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid var(--border-color); font-size: 12px; background: var(--bg-color); color: var(--text-primary);" />
+              <input type="text" id="flag-description" placeholder="e.g. Hidden subscription fee in checkout" required minlength="10" maxlength="2000" style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid var(--border-color); font-size: 12px; background: var(--bg-color); color: var(--text-primary);" />
             </div>
             <button type="submit" class="btn btn-primary" style="padding: 8px; font-size: 12px;">Submit Flag</button>
           </form>
         </div>
-
-        <!-- Toast container for notifications -->
-        <div id="toast-message" class="hidden" style="position: fixed; bottom: 80px; left: 50%; transform: translateX(-50%); background: #1E293B; color: #F8FAFC; padding: 8px 16px; border-radius: 20px; font-size: 12px; font-weight: 500; z-index: 1000; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);"></div>
       </div>
 
       <div id="not-financial-state" class="state-container hidden">
@@ -157,6 +168,9 @@
       </div>
       <div id="history-list" class="patterns-list hidden" style="padding-top: 10px;">
         <!-- history rows rendered dynamically -->
+      </div>
+      <div class="actions" style="padding: 12px 20px;">
+        <button class="btn hidden" id="btn-clear-history" style="background: var(--surface-color); border: 1px solid var(--border-color); color: var(--text-primary);">Clear History</button>
       </div>
     </main>
 
@@ -194,6 +208,9 @@
         </div>
       </div>
     </main>
+
+    <!-- Toast container for notifications -->
+    <div id="toast-message" class="hidden" style="position: fixed; bottom: 80px; left: 50%; transform: translateX(-50%); background: #1E293B; color: #F8FAFC; padding: 8px 16px; border-radius: 20px; font-size: 12px; font-weight: 500; z-index: 1000; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);"></div>
 
     <!-- Bottom Navigation -->
     <nav class="bottom-nav">

@@ -4,9 +4,16 @@ from __future__ import annotations
 
 from datetime import datetime, UTC
 from enum import Enum
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, field_validator
+
+from app.validators import http_url, normalize_domain
+
+Domain = Annotated[str, Field(max_length=253), AfterValidator(normalize_domain)]
+
+_MAX_TEXT = 100_000
+_MAX_SCREENSHOT_B64 = 14_000_000
 
 
 # ── NLP Labels ───────────────────────────────────────────────────────────────
@@ -19,6 +26,11 @@ class NLPLabel(str, Enum):
     urgency_language = "urgency_language"
     ambiguous_opt_out = "ambiguous_opt_out"
     misleading_free = "misleading_free"
+    # Detected by text rules (services/pattern_rules.py), not by the trained model.
+    confirmshaming = "confirmshaming"
+    forced_arbitration = "forced_arbitration"
+    unilateral_changes = "unilateral_changes"
+    third_party_sharing = "third_party_sharing"
     clean = "clean"
 
 
@@ -52,6 +64,7 @@ class LabeledClause(BaseModel):
         description="Aggregate severity of detected labels",
     )
     explanation: Optional[str] = Field(None, description="Plain-English explanation")
+    recommendation: Optional[str] = Field(None, description="What the reader can do about it")
 
 
 # ── CV results ────────────────────────────────────────────────────────────────
@@ -64,6 +77,7 @@ class UIPattern(BaseModel):
     severity: float = Field(..., ge=0.0, le=1.0)
     description: str = Field(..., description="Plain-English description")
     bounding_box: Optional[dict] = Field(None, description="Optional pixel region")
+    recommendation: Optional[str] = Field(None, description="What the reader can do about it")
 
 
 # ── Risk score ────────────────────────────────────────────────────────────────
@@ -82,25 +96,35 @@ class RiskScore(BaseModel):
 class TextAnalysisRequest(BaseModel):
     """Request body for POST /analyze/text."""
 
-    text: str = Field(..., min_length=10, description="Raw T&C text to analyze")
-    domain: Optional[str] = Field(None, description="Source domain for caching")
+    text: str = Field(..., min_length=10, max_length=_MAX_TEXT, description="Raw T&C text to analyze")
+    domain: Optional[Domain] = Field(None, description="Source domain")
 
 
 class ScreenshotAnalysisRequest(BaseModel):
     """Request body for POST /analyze/screenshot."""
 
-    screenshot_b64: str = Field(..., description="Base64-encoded PNG/JPEG screenshot")
-    domain: Optional[str] = None
+    screenshot_b64: str = Field(
+        ..., max_length=_MAX_SCREENSHOT_B64, description="Base64-encoded PNG/JPEG screenshot"
+    )
+    domain: Optional[Domain] = None
 
 
 class FullAnalysisRequest(BaseModel):
     """Request body for POST /analyze/full."""
 
-    text: str = Field(..., min_length=10)
-    screenshot_b64: Optional[str] = Field(None)
-    domain: Optional[str] = None
-    pdf_urls: List[str] = Field(default_factory=list, description="Linked PDF URLs found in DOM")
-    page_title: Optional[str] = None
+    text: str = Field(..., min_length=10, max_length=_MAX_TEXT)
+    screenshot_b64: Optional[str] = Field(None, max_length=_MAX_SCREENSHOT_B64)
+    domain: Optional[Domain] = None
+    pdf_urls: List[str] = Field(
+        default_factory=list, max_length=50, description="Linked PDF URLs found in DOM"
+    )
+    page_title: Optional[str] = Field(None, max_length=1000)
+
+    @field_validator("pdf_urls")
+    @classmethod
+    def _keep_http_urls(cls, urls: List[str]) -> List[str]:
+        """Drop links that are not plain http(s) URLs."""
+        return [u for u in urls if http_url(u)]
 
 
 # ── Responses ─────────────────────────────────────────────────────────────────

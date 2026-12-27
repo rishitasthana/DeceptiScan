@@ -3,16 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
-from app.main import app
-
-
-@pytest.fixture
-async def client():
-    """Async test client for the FastAPI app."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        yield ac
 
 
 @pytest.mark.asyncio
@@ -85,10 +76,9 @@ async def test_analyze_full_no_screenshot(client):
 
 
 @pytest.mark.asyncio
-async def test_rag_ask(client):
+async def test_rag_ask(client, admin_headers):
     """GET /rag/ask should return a list of similar clauses."""
-    response = await client.get("/rag/ask", params={"q": "hidden fees", "top_k": 3})
-    print("DEBUG RESPONSE:", response.json())
+    response = await client.get("/rag/ask", params={"q": "hidden fees", "top_k": 3}, headers=admin_headers)
     assert response.status_code == 200
     body = response.json()
     assert body["status_code"] == 200

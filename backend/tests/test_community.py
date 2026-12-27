@@ -3,20 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 from unittest.mock import AsyncMock, patch, MagicMock
 
-from app.main import app
-
-
-@pytest.fixture
-async def client():
-    """Async test client for the FastAPI app."""
-    from app.routers.auth import verify_token
-    app.dependency_overrides[verify_token] = lambda: {"sub": "test@example.com"}
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        yield ac
-    app.dependency_overrides.clear()
 
 
 @pytest.mark.asyncio
@@ -62,11 +50,8 @@ async def test_list_reports_requires_admin_key(client):
 
 
 @pytest.mark.asyncio
-async def test_list_reports_with_admin_key(client):
+async def test_list_reports_with_admin_key(client, admin_headers):
     """GET /community/reports should return data with valid admin key."""
-    from app.config import get_settings
-    key = get_settings().admin_api_key
-
     mock_cursor = MagicMock()
     mock_cursor.to_list = AsyncMock(return_value=[])
 
@@ -74,7 +59,7 @@ async def test_list_reports_with_admin_key(client):
         mock_col.return_value.find.return_value.skip.return_value.limit.return_value = mock_cursor
         mock_col.return_value.count_documents = AsyncMock(return_value=0)
 
-        response = await client.get("/community/reports", headers={"X-API-Key": key})
+        response = await client.get("/community/reports", headers=admin_headers)
 
     assert response.status_code == 200
     body = response.json()
