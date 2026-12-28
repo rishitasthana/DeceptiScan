@@ -1,5 +1,5 @@
 /**
- * Popup script for the Dark Pattern Detector extension (ShieldCheck).
+ * Popup script for the DeceptiScan extension.
  */
 
 const API_BASE = "http://localhost:8000";
@@ -7,11 +7,6 @@ let currentScan = null;
 
 /** True while a scan is in-flight — prevents double-clicks launching parallel scans. */
 let _isScanRunning = false;
-
-/** Timestamp (ms) of the most recent completed scan. Used by loadHistory to delay
- *  the backend fetch so MongoDB persistence can catch up. */
-let _lastScanTime = 0;
-
 
 const LEVEL_COLORS = {
   critical: "var(--critical-text)",
@@ -102,6 +97,74 @@ function showToast(message) {
   }, 2500);
 }
 
+/** Create an element with a class and text. */
+function make(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text != null) el.textContent = text;
+  return el;
+}
+
+/** Ask the background worker for something. Throws with its error message. */
+async function ask(type, extra = {}) {
+  const response = await chrome.runtime.sendMessage({ type, ...extra });
+  if (!response?.success) throw new Error(response?.error || "No answer from the extension");
+  return response.result;
+}
+
+/** Address of the shareable report of a scan. */
+function reportUrl(scanId) {
+  return `${API_BASE}/report/html/${encodeURIComponent(scanId)}`;
+}
+
+function openReport(scanId) {
+  chrome.tabs.create({ url: reportUrl(scanId) });
+}
+
+/** Risk level of a single pattern, from its 0-1 severity. */
+function severityLevel(severity = 0) {
+  if (severity >= 0.85) return "critical";
+  if (severity >= 0.65) return "high";
+  if (severity >= 0.35) return "medium";
+  return "low";
+}
+
+/** Build the card of one detected pattern. */
+function patternCard(pattern) {
+  const label = pattern.label || pattern.labels?.[0] || "unknown";
+  const level = severityLevel(pattern.severity);
+
+  const icon = make("div", "pattern-icon");
+  icon.innerHTML = getIconForLabel(label); // One of the constant SVGs above
+  const badge = make("span", "pattern-level", level.toUpperCase());
+  badge.style.color = badge.style.borderColor = LEVEL_COLORS[level];
+  const header = make("div", "pattern-header-row");
+  header.append(make("span", "pattern-title", humanize(label)), badge);
+  const content = make("div", "pattern-content");
+  content.append(header, make("p", "pattern-desc", pattern.explanation || pattern.description || ""));
+  if (pattern.recommendation) {
+    content.append(make("p", "pattern-desc", `What you can do: ${pattern.recommendation}`));
+  }
+  const card = make("div", "pattern-item");
+  card.append(icon, content);
+  return card;
+}
+
+/** Show how many approved community reports the domain has. */
+async function showCommunityWarning(domain) {
+  const el = document.getElementById("community-warning");
+  el.classList.add("hidden");
+  try {
+    const { total, patterns } = await ask("GET_COMMUNITY", { domain });
+    if (!total) return;
+    const names = patterns.slice(0, 2).map((p) => humanize(p.pattern_type)).join(", ");
+    el.textContent = `${total} confirmed community report${total === 1 ? "" : "s"}: ${names}`;
+    el.classList.remove("hidden");
+  } catch (err) {
+    console.warn("[DPD] Community reports unavailable:", err.message);
+  }
+}
+
 /**
  * Render the scan result into the popup UI.
  */
@@ -124,153 +187,48 @@ function renderResult(scanResult) {
   badge.style.background = bg;
   badge.style.color = color;
 
-  // Patterns
-  if (top_patterns.length > 0) {
-    const patternsContainer = document.getElementById("patterns-container");
-    const patternsList = document.getElementById("patterns-list");
-    patternsContainer.classList.remove("hidden");
+  // Patterns. Built from DOM nodes, because this text comes from web pages.
+  const container = document.getElementById("patterns-container");
+  container.classList.toggle("hidden", top_patterns.length === 0);
+  document.getElementById("patterns-list").replaceChildren(...top_patterns.slice(0, 3).map(patternCard));
 
-    patternsList.innerHTML = top_patterns
-      .slice(0, 3)
-      .map((p) => {
-        // LabeledClause has `labels` (array), UIPattern has `label` (string)
-        const labelRaw = p.label ||
-          (Array.isArray(p.labels) ? p.labels[0] : p.labels) ||
-          "unknown";
-        // labels can be enum objects with .value, or plain strings
-        const label = typeof labelRaw === "object" ? (labelRaw.value || String(labelRaw)) : String(labelRaw);
-        const desc = p.explanation || p.description || "";
-        const iconSvg = getIconForLabel(label);
-
-        // Derive a risk level string from severity float (0-1)
-        const sev = typeof p.severity === "number" ? p.severity : 0;
-        let pLevel = "low";
-        if (sev >= 0.85) pLevel = "critical";
-        else if (sev >= 0.65) pLevel = "high";
-        else if (sev >= 0.35) pLevel = "medium";
-
-        const pColor = LEVEL_COLORS[pLevel] || "var(--text-secondary)";
-
-        return `
-          <div class="pattern-item">
-            <div class="pattern-icon">${iconSvg}</div>
-            <div class="pattern-content">
-              <div class="pattern-header-row">
-                <span class="pattern-title">${humanize(label)}</span>
-                <span class="pattern-level" style="color: ${pColor}; border-color: ${pColor}">${pLevel.toUpperCase()}</span>
-              </div>
-              <p class="pattern-desc">${desc}</p>
-            </div>
-          </div>`;
-      })
-      .join("");
-  } else {
-    document.getElementById("patterns-container").classList.add("hidden");
-  }
-
-  // Report button — opens the full HTML report in a new tab
-  document.getElementById("view-report-btn").onclick = () => {
-    if (!scan_id) {
-      showToast("No scan ID available — please run a fresh scan");
-      return;
-    }
-    chrome.tabs.create({ url: `${API_BASE}/report/html/${scan_id}` });
-  };
-
+  document.getElementById("view-report-btn").onclick = () => openReport(scan_id);
 
   showState("result-state");
+  showCommunityWarning(scanResult.domain);
 }
 
 /**
- * Fetch and render scan history — sorted by most recent activity.
- * Waits a short delay after a fresh scan to allow MongoDB persistence.
+ * Render the scans stored on this device, newest first.
  */
 async function loadHistory() {
-  const loading = document.getElementById("history-loading");
   const empty = document.getElementById("history-empty");
   const list = document.getElementById("history-list");
-
-  loading.classList.remove("hidden");
-  empty.classList.add("hidden");
-  list.classList.add("hidden");
-
-  // If a scan just completed, wait for the backend background task to persist it
-  const timeSinceScan = Date.now() - _lastScanTime;
-  if (_lastScanTime > 0 && timeSinceScan < 4000) {
-    await new Promise((r) => setTimeout(r, 1500 - Math.min(timeSinceScan, 1500)));
-  }
-
+  const clear = document.getElementById("btn-clear-history");
+  let scans = [];
   try {
-    // Use /products/history which is sorted by last_scanned_at DESC (most recent first)
-    const response = await fetch(`${API_BASE}/products/history?limit=20`);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const body = await response.json();
-
-    const historyData = (body.data || []).map((s) => ({
-      domain: s.domain,
-      score: typeof s.last_risk_score === "number" ? s.last_risk_score.toFixed(2) : "-",
-      level: (s.risk_level || "low").toLowerCase(),
-      scan_count: s.scan_count || 1,
-      scanned_at: s.last_scanned_at,
-    }));
-
-    // Prepend current cached scan if it's more recent than what backend returned
-    if (currentScan && historyData.length > 0) {
-      const latest = historyData[0];
-      const cachedAt = currentScan.scanned_at ? new Date(currentScan.scanned_at).getTime() : 0;
-      const latestAt = latest.scanned_at ? new Date(latest.scanned_at).getTime() : 0;
-      if (cachedAt > latestAt && currentScan.domain === latest.domain) {
-        historyData[0].score = currentScan.risk_score?.score?.toFixed(2) ?? latest.score;
-        historyData[0].level = (currentScan.risk_score?.level || latest.level).toLowerCase();
-        historyData[0].scanned_at = currentScan.scanned_at;
-      }
-    }
-
-    loading.classList.add("hidden");
-
-    if (historyData.length === 0) {
-      empty.classList.remove("hidden");
-      const descEl = document.querySelector("#history-empty .state-desc");
-      if (descEl) descEl.textContent = "No scans yet — scan a financial page to get started.";
-    } else {
-      list.classList.remove("hidden");
-      list.innerHTML = historyData
-        .map((item) => {
-          const color = LEVEL_COLORS[item.level] || "var(--text-secondary)";
-          const timeAgo = getTimeAgo(item.scanned_at);
-          const isRecent = _lastScanTime > 0 && (Date.now() - _lastScanTime) < 10000 && historyData.indexOf(item) === 0;
-          return `
-            <div class="pattern-item" style="cursor:pointer; ${isRecent ? "border-left: 3px solid var(--primary-color);" : ""}" id="hist-row-${item.domain.replace(/\W/g, "-")}">
-              <div class="pattern-content">
-                <div class="pattern-header-row" style="margin-bottom:2px">
-                  <span class="pattern-title">${item.domain}</span>
-                  <span class="pattern-level" style="color:${color}; border-color:${color}">${item.score}/10</span>
-                </div>
-                <div style="display:flex; align-items:center; gap:8px; margin-top:4px">
-                  <div style="font-size:11px; color:var(--text-secondary)">${timeAgo}</div>
-                  ${isRecent ? '<div style="font-size:10px; background:var(--primary-color); color:#fff; border-radius:3px; padding:1px 5px">JUST SCANNED</div>' : ""}
-                  <div style="font-size:10px; color:var(--text-secondary)">${item.scan_count} scan${item.scan_count !== 1 ? "s" : ""}</div>
-                </div>
-              </div>
-            </div>`;
-        })
-        .join("");
-
-      // Bind click events
-      historyData.forEach((item) => {
-        const el = document.getElementById(`hist-row-${item.domain.replace(/\W/g, "-")}`);
-        if (el) {
-          el.onclick = () => chrome.tabs.create({ url: `${API_BASE}/products/${item.domain}` });
-        }
-      });
-    }
+    scans = await ask("GET_HISTORY");
   } catch (err) {
-    console.error("[DPD] Load history error:", err);
-    loading.classList.add("hidden");
-    empty.classList.remove("hidden");
-    const descEl = document.querySelector("#history-empty .state-desc");
-    if (descEl) descEl.textContent = "Could not load history — is the backend running?";
+    showToast(err.message);
   }
+
+  document.getElementById("history-loading").classList.add("hidden");
+  empty.classList.toggle("hidden", scans.length > 0);
+  list.classList.toggle("hidden", scans.length === 0);
+  clear.classList.toggle("hidden", scans.length === 0);
+  list.replaceChildren(...scans.map((scan) => {
+    const score = make("span", "pattern-level", `${scan.score}/10`);
+    score.style.color = score.style.borderColor = LEVEL_COLORS[scan.level] || "var(--text-secondary)";
+    const header = make("div", "pattern-header-row");
+    header.append(make("span", "pattern-title", scan.domain), score);
+    const content = make("div", "pattern-content");
+    content.append(header, make("p", "pattern-desc", getTimeAgo(scan.scanned_at)));
+    const row = make("button", "pattern-item");
+    row.style.cssText = "cursor:pointer; width:100%; text-align:left; font:inherit; color:inherit;";
+    row.append(content);
+    row.onclick = () => openReport(scan.scan_id);
+    return row;
+  }));
 }
 
 /**
@@ -330,147 +288,133 @@ function humanize(str) {
 
 
 /**
- * Perform a scan. Tries the content script first (handles in-page overlay),
- * then always falls through to a direct executeScript + /analyze/full API call
- * so the user always sees a result regardless of content script state.
- *
- * @param {chrome.tabs.Tab} tab    The active tab.
- * @param {string}          domain Hostname of the page.
+ * Ask the page's content script to scan. Tabs opened before the extension was
+ * installed have none, so inject it and ask again.
  */
-async function scanPage(tab, domain) {
+async function requestScan(tabId) {
+  const message = { type: "TRIGGER_SCAN" };
+  try {
+    return await chrome.tabs.sendMessage(tabId, message);
+  } catch {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+    return chrome.tabs.sendMessage(tabId, message);
+  }
+}
+
+/** Number of the latest scan request; a cancelled scan must not change the view. */
+let _scanRequest = 0;
+
+/**
+ * Scan the page and show the result.
+ * @param {chrome.tabs.Tab} tab - The active tab.
+ */
+async function scanPage(tab) {
   if (_isScanRunning) {
-    showToast("Scan already in progress\u2026");
+    showToast("Scan already in progress…");
     return;
   }
   _isScanRunning = true;
+  const request = ++_scanRequest;
   showState("loading-state");
-
-  const loadingDesc = document.getElementById("loading-desc");
-  let scanResult = null;
-
   try {
-    // ── Step 1: Ask content script (fast path, also handles in-page overlay) ─
-    try {
-      if (loadingDesc) loadingDesc.textContent = "Contacting page scanner\u2026";
-      const csResp = await Promise.race([
-        new Promise((resolve, reject) => {
-          chrome.tabs.sendMessage(tab.id, { type: "TRIGGER_SCAN" }, (res) => {
-            if (chrome.runtime.lastError) {
-              reject(new Error(chrome.runtime.lastError.message));
-            } else {
-              resolve(res);
-            }
-          });
-        }),
-        // 30-second cap — if CS is really slow, fall through to direct scan
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("Content script timeout")), 30000)
-        ),
-      ]);
-      if (csResp && csResp.success && csResp.result) {
-        scanResult = csResp.result;
-      } else {
-        // Content script replied but returned no data (busy / not enough text).
-        // Log and fall through to the direct path — do NOT show no-scan-state here.
-        console.warn("[DPD] CS returned no result:", csResp?.error);
-      }
-    } catch (csErr) {
-      console.warn("[DPD] Content script unavailable, using direct scan:", csErr.message);
-    }
-
-    // ── Step 2: Direct scan — always runs if Step 1 didn't produce a result ──
-    if (!scanResult) {
-      if (loadingDesc) loadingDesc.textContent = "Extracting page content\u2026";
-
-      let pageText = "";
-      try {
-        const textResults = await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          func: () => {
-            const selectors = ["p", "li", "span", "div.terms", "div.tc", "article", "section"];
-            const seen = new Set();
-            const parts = [];
-            document.querySelectorAll(selectors.join(",")).forEach((el) => {
-              const t = el.innerText?.trim();
-              if (t && t.length > 30 && !seen.has(t)) {
-                seen.add(t);
-                parts.push(t);
-              }
-            });
-            return parts.join(" ").substring(0, 50000);
-          },
-        });
-        pageText = textResults?.[0]?.result || "";
-      } catch (exErr) {
-        console.error("[DPD] executeScript failed:", exErr.message);
-      }
-
-      if (!pageText || pageText.length < 50) {
-        showState("no-scan-state");
-        showToast("Not enough text found on this page to analyze");
-        return;
-      }
-
-      if (loadingDesc) loadingDesc.textContent = "Analyzing with AI\u2026";
-
-      // Screenshot (non-critical)
-      let screenshotB64 = null;
-      try {
-        const ss = await chrome.runtime.sendMessage({ type: "CAPTURE_SCREENSHOT" });
-        if (ss?.success && ss.dataUrl) {
-          screenshotB64 = ss.dataUrl.replace(/^data:image\/\w+;base64,/, "");
-        }
-      } catch (_) {}
-
-      const apiResp = await fetch(`${API_BASE}/analyze/full`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: pageText,
-          screenshot_b64: screenshotB64,
-          domain,
-          pdf_urls: [],
-          page_title: tab.title || domain,
-        }),
-      });
-
-      if (!apiResp.ok) {
-        const errTxt = await apiResp.text().catch(() => "");
-        console.error("[DPD] API error:", apiResp.status, errTxt);
-        showState("no-scan-state");
-        showToast(`API error (HTTP ${apiResp.status}) \u2014 is the backend running?`);
-        return;
-      }
-
-      const apiBody = await apiResp.json();
-      scanResult = apiBody?.data || null;
-
-      if (!scanResult) {
-        showState("no-scan-state");
-        showToast("Scan returned no results \u2014 please try again");
-        return;
-      }
-
-      // Ask content script to inject the overlay with the fresh result (non-blocking)
-      chrome.tabs.sendMessage(
-        tab.id,
-        { type: "INJECT_OVERLAY", result: scanResult },
-        () => void chrome.runtime.lastError // suppress unchecked error
-      );
-    }
-
-    // ── Step 3: Render & persist ──────────────────────────────────────────────
-    chrome.runtime.sendMessage({ type: "STORE_SCAN_RESULT", domain, result: scanResult });
-    _lastScanTime = Date.now();
-    renderResult(scanResult);
-
+    const response = await requestScan(tab.id);
+    if (request !== _scanRequest) return;
+    if (!response?.success) throw new Error(response?.error || "The page did not answer");
+    renderResult(response.result);
   } catch (err) {
-    console.error("[DPD] scanPage unexpected error:", err.message);
+    if (request !== _scanRequest) return;
+    console.error("[DPD] Scan failed:", err.message);
     showState("no-scan-state");
-    showToast("Scan failed: " + (err.message || "Unknown error"));
+    showToast(err.message);
   } finally {
-    _isScanRunning = false;
+    if (request === _scanRequest) _isScanRunning = false;
   }
+}
+
+/** Send a community report about the current domain. */
+async function submitReport(patternType, description, successText) {
+  try {
+    await ask("SUBMIT_REPORT", {
+      report: { domain: currentScan.domain, pattern_type: patternType, description },
+    });
+    showToast(successText);
+    return true;
+  } catch (err) {
+    showToast(err.message);
+    return false;
+  }
+}
+
+/** Bind the buttons that work without a scannable page. */
+function bindGeneralEvents() {
+  document.getElementById("btn-header-settings").onclick = () => {
+    document.querySelector('.nav-item[data-target="view-settings"]').click();
+  };
+  document.getElementById("btn-clear-history").onclick = async () => {
+    try {
+      await ask("CLEAR_HISTORY");
+      showToast("History cleared");
+    } catch (err) {
+      showToast(err.message);
+    }
+    loadHistory();
+  };
+}
+
+/** Bind the buttons of the result view. */
+function bindResultEvents(tab) {
+  document.getElementById("btn-rescan").onclick = () => scanPage(tab);
+
+  document.getElementById("btn-highlight").onclick = async () => {
+    try {
+      const { count } = await chrome.tabs.sendMessage(tab.id, { type: "HIGHLIGHT", result: currentScan });
+      showToast(count ? `Highlighted ${count} on the page` : "No matching text on this page");
+    } catch {
+      showToast("Re-scan the page first");
+    }
+  };
+
+  document.getElementById("btn-share-analysis").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(reportUrl(currentScan.scan_id));
+      showToast("Copied report link!");
+    } catch {
+      showToast("Failed to copy link");
+    }
+  };
+
+  document.getElementById("btn-report-false-positive").onclick = () =>
+    submitReport("false_positive", "User reported false positive", "False positive reported!");
+
+  const formContainer = document.getElementById("add-flag-form-container");
+  document.getElementById("btn-add-my-flag").onclick = () => formContainer.classList.toggle("hidden");
+
+  document.getElementById("form-add-flag").onsubmit = async (e) => {
+    e.preventDefault();
+    const description = document.getElementById("flag-description");
+    const type = document.getElementById("flag-pattern-type").value;
+    if (await submitReport(type, description.value, "Flag submitted for review!")) {
+      description.value = "";
+      formContainer.classList.add("hidden");
+    }
+  };
+
+  document.getElementById("btn-expand-visual").onclick = () => {
+    const section = document.getElementById("visual-analysis-section");
+    const open = section.classList.toggle("hidden") === false;
+    section.style.maxHeight = open ? "200px" : "0";
+    section.style.overflowY = "auto";
+    const found = (currentScan.cv_results || []).filter((r) => r.label !== "clean");
+    document.getElementById("visual-regions-list").replaceChildren(
+      ...(found.length
+        ? found.map((r) => {
+          const row = make("p", "", `: ${r.description} (${Math.round(r.confidence * 100)}% confidence)`);
+          row.prepend(make("strong", "", humanize(r.label)));
+          return row;
+        })
+        : [make("p", "", "No visual dark patterns detected on this page.")])
+    );
+  };
 }
 
 /**
@@ -480,164 +424,33 @@ async function init() {
   setupTabs();
   loadSettings();
   bindSettingsEvents();
+  bindGeneralEvents();
   showState("loading-state");
 
+  const scanButton = document.getElementById("btn-force-scan");
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-
-  // Guard: if no tab or tab.url is a restricted page (chrome://, about:, etc.)
-  if (!tab || !tab.url || !tab.url.startsWith("http")) {
+  if (!tab?.url?.startsWith("http")) {
+    // Browser pages such as chrome:// cannot be scanned
     showState("no-scan-state");
-    const descEl = document.querySelector("#no-scan-state .state-desc");
-    if (descEl) descEl.textContent = "Navigate to a webpage to scan it.";
-    // Still bind settings button
-    document.getElementById("btn-header-settings").addEventListener("click", () => {
-      document.querySelector('.nav-item[data-target="view-settings"]').click();
-    });
-    // Bind scan button but show toast explaining the restriction
-    document.getElementById("btn-force-scan").addEventListener("click", () => {
-      showToast("Navigate to a webpage to scan it.");
-    });
+    document.querySelector("#no-scan-state .state-desc").textContent = "Navigate to a webpage to scan it.";
+    scanButton.disabled = true;
     return;
   }
 
-  let domain;
-  try {
-    domain = new URL(tab.url).hostname;
-  } catch (e) {
-    console.error("[DPD] Could not parse tab URL:", e);
-    showState("no-scan-state");
-    return;
-  }
-
+  const domain = new URL(tab.url).hostname;
   document.getElementById("current-domain").textContent = domain;
-
-  // Bind Scan Now button early so it always works regardless of initial state
-  document.getElementById("btn-force-scan").addEventListener("click", () => {
-    scanPage(tab, domain);
-  });
-
-  // Settings header button
-  document.getElementById("btn-header-settings").addEventListener("click", () => {
-    document.querySelector('.nav-item[data-target="view-settings"]').click();
-  });
-
-  // Cancel button in loading state — resets the guard and returns to no-scan-state
-  document.getElementById("btn-cancel-scan").addEventListener("click", () => {
+  scanButton.onclick = () => scanPage(tab);
+  document.getElementById("btn-cancel-scan").onclick = () => {
+    _scanRequest++;
     _isScanRunning = false;
     showState("no-scan-state");
-  });
-
-  // Check for cached scan result first
-  chrome.runtime.sendMessage({ type: "GET_SCAN_RESULT", domain }, (response) => {
-    if (response?.success && response.result) {
-      renderResult(response.result);
-    } else {
-      showState("no-scan-state");
-    }
-  });
-
-  // Re-scan button (in result state)
-  document.getElementById("btn-rescan").addEventListener("click", () => {
-    scanPage(tab, domain);
-  });
-
-  // Share Analysis
-  document.getElementById("btn-share-analysis").onclick = () => {
-    if (!currentScan) return;
-    const url = `${API_BASE}/report/pdf/${currentScan.scan_id}`;
-    navigator.clipboard.writeText(url).then(() => {
-      showToast("Copied report link!");
-      window.open(url, "_blank");
-    }).catch(err => {
-      console.error("Clipboard copy failed:", err);
-      showToast("Failed to copy link");
-    });
   };
+  bindResultEvents(tab);
 
-  // Report False Positive
-  document.getElementById("btn-report-false-positive").onclick = async () => {
-    if (!currentScan) return;
-    try {
-      const response = await fetch(`${API_BASE}/community/report`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          domain: currentScan.domain,
-          pattern_type: "false_positive",
-          description: "User reported false positive",
-        }),
-      });
-      if (response.ok) {
-        showToast("False positive reported!");
-      } else {
-        showToast("Failed to report false positive");
-      }
-    } catch (err) {
-      console.error(err);
-      showToast("Error reporting false positive");
-    }
-  };
-
-  // Add My Flag Button and Submit
-  document.getElementById("btn-add-my-flag").onclick = () => {
-    const formContainer = document.getElementById("add-flag-form-container");
-    formContainer.classList.toggle("hidden");
-  };
-
-  document.getElementById("form-add-flag").onsubmit = async (e) => {
-    e.preventDefault();
-    if (!currentScan) return;
-    const patternType = document.getElementById("flag-pattern-type").value;
-    const description = document.getElementById("flag-description").value;
-    try {
-      const response = await fetch(`${API_BASE}/community/report`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          domain: currentScan.domain,
-          pattern_type: patternType,
-          description: description,
-        }),
-      });
-      if (response.ok) {
-        showToast("Flag submitted successfully!");
-        document.getElementById("flag-description").value = "";
-        document.getElementById("add-flag-form-container").classList.add("hidden");
-      } else {
-        showToast("Failed to submit flag");
-      }
-    } catch (err) {
-      console.error(err);
-      showToast("Error submitting flag");
-    }
-  };
-
-  // Expand Visual Analysis
-  document.getElementById("btn-expand-visual").onclick = () => {
-    const section = document.getElementById("visual-analysis-section");
-    const isHidden = section.classList.contains("hidden");
-    if (isHidden) {
-      section.classList.remove("hidden");
-      section.style.maxHeight = "200px";
-      
-      // Update visual regions if CV results exist
-      const list = document.getElementById("visual-regions-list");
-      if (currentScan && currentScan.cv_results && currentScan.cv_results.length > 0) {
-        list.innerHTML = currentScan.cv_results
-          .map((r) => {
-            return `<div style="margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid var(--border-color)">
-              <strong>${humanize(r.label)}</strong>: ${r.description} (${Math.round(r.confidence * 100)}% conf)
-            </div>`;
-          })
-          .join("");
-      } else {
-        list.textContent = "No visual dark patterns detected on this page.";
-      }
-    } else {
-      section.style.maxHeight = "0";
-      setTimeout(() => section.classList.add("hidden"), 300);
-    }
-  };
+  const stored = await ask("GET_SCAN_RESULT", { domain }).catch(() => null);
+  if (_isScanRunning) return;
+  if (stored) renderResult(stored);
+  else showState("no-scan-state");
 }
 
 document.addEventListener("DOMContentLoaded", init);

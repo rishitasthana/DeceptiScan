@@ -1,12 +1,11 @@
-version: "3.9"
-
 services:
   mongodb:
     image: mongo:7.0
     container_name: darkpattern_mongo
     restart: unless-stopped
     ports:
-      - "27017:27017"
+      # Reachable from this computer only: the database has no password.
+      - "127.0.0.1:27017:27017"
     environment:
       MONGO_INITDB_DATABASE: darkpattern
     volumes:
@@ -22,7 +21,7 @@ services:
     container_name: darkpattern_redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -36,10 +35,12 @@ services:
     container_name: darkpattern_backend
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       # Mount local source so code changes are reflected without rebuilding
       - ./backend:/app
+      # Trained models, when present
+      - ./ml:/ml:ro
     environment:
       - MONGO_URI=mongodb://mongodb:27017
       - MONGO_DB=darkpattern

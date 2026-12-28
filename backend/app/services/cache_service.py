@@ -31,9 +31,30 @@ async def init_cache() -> None:
 
 async def close_cache() -> None:
     """Close the Redis connection."""
-    global _redis_client
     if _redis_client:
         await _redis_client.close()
+
+
+async def incr_window(key: str, ttl_seconds: int) -> Optional[int]:
+    """Increment a counter that expires after a time window.
+
+    Args:
+        key: Counter key.
+        ttl_seconds: Window length in seconds.
+
+    Returns:
+        The new count, or None when Redis is unavailable.
+    """
+    if not _redis_client:
+        return None
+    try:
+        async with _redis_client.pipeline(transaction=True) as pipe:
+            pipe.incr(key)
+            pipe.expire(key, ttl_seconds)
+            return int((await pipe.execute())[0])
+    except Exception as exc:
+        logger.warning("Rate counter failed", error=str(exc))
+        return None
 
 
 async def cache_get(key: str) -> Optional[dict]:

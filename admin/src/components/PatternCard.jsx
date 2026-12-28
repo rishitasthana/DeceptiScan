@@ -109,7 +109,7 @@ export default function PatternCard({ label, description, severity, confidence, 
                   fontStyle: "italic",
                 }}
               >
-                "{text}"
+                &quot;{text}&quot;
               </blockquote>
               {description && (
                 <p style={{ fontSize: 12, color: color, marginTop: 6, fontWeight: 500 }}>

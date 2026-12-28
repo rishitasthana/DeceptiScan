@@ -22,11 +22,28 @@ async def connect_db() -> None:
     # Ping to confirm connection
     await _client.admin.command("ping")
     logger.info("MongoDB connected", db=settings.mongo_db)
+    await _ensure_indexes()
+
+
+async def _ensure_indexes() -> None:
+    """Create the indexes the API relies on. Failures are logged, not fatal."""
+    wanted = [
+        ("scan_history", "scan_id", {}),
+        ("scan_history", [("domain", 1), ("scanned_at", -1)], {}),
+        ("scan_history", [("scanned_at", -1)], {}),
+        ("community_reports", [("status", 1), ("created_at", -1)], {}),
+        ("community_reports", [("domain", 1), ("status", 1)], {}),
+        ("users", "email", {"unique": True}),
+    ]
+    for collection, keys, options in wanted:
+        try:
+            await get_db()[collection].create_index(keys, **options)
+        except Exception as exc:
+            logger.warning("Index creation failed", collection=collection, error=str(exc))
 
 
 async def close_db() -> None:
     """Close the MongoDB Motor client connection."""
-    global _client
     if _client:
         _client.close()
         logger.info("MongoDB connection closed")

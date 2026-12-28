@@ -33,14 +33,14 @@ export default function RiskGauge({ score, level, size = 80 }) {
           cx={cx} cy={cy} r={r}
           fill="none"
           stroke="var(--border)"
-          strokeWidth="7"
+          strokeWidth="4"
         />
         {/* Progress */}
         <circle
           cx={cx} cy={cy} r={r}
           fill="none"
           stroke={color}
-          strokeWidth="7"
+          strokeWidth="4"
           strokeLinecap="round"
           strokeDasharray={`${progress} ${circ}`}
           style={{ transition: "stroke-dasharray 0.6s ease" }}
@@ -48,7 +48,6 @@ export default function RiskGauge({ score, level, size = 80 }) {
       </svg>
       <div className="risk-gauge-value" style={{ color }}>
         {score}
-        <span>/10</span>
       </div>
     </div>
   );

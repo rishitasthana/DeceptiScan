@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime, UTC
 from enum import Enum
-from typing import Optional
+from typing import Annotated, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, field_validator
+
+from app.validators import http_url, normalize_domain
 
 
 class ReportStatus(str, Enum):
@@ -20,11 +22,23 @@ class ReportStatus(str, Enum):
 class CommunityReportRequest(BaseModel):
     """Request body for POST /community/report."""
 
-    domain: str = Field(..., description="Domain being reported")
-    pattern_type: str = Field(..., description="Type of dark pattern observed")
-    description: str = Field(..., min_length=10, description="User description")
-    url: Optional[str] = Field(None, description="Specific URL observed")
-    reporter_id: Optional[str] = Field(None, description="Anonymous user ID")
+    domain: Annotated[str, AfterValidator(normalize_domain)] = Field(
+        ..., max_length=253, description="Domain being reported"
+    )
+    pattern_type: str = Field(
+        ..., pattern=r"^[a-z][a-z_]{1,63}$", description="Type of dark pattern observed"
+    )
+    description: str = Field(..., min_length=10, max_length=2000, description="User description")
+    url: Optional[str] = Field(None, max_length=2048, description="Specific URL observed")
+    reporter_id: Optional[str] = Field(None, max_length=64, description="Anonymous user ID")
+
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, value: Optional[str]) -> Optional[str]:
+        """Accept only http(s) links, because moderators open them."""
+        if value is not None and not http_url(value):
+            raise ValueError("must be an http or https URL")
+        return value
 
 
 class CommunityReport(BaseModel):

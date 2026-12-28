@@ -13,3 +13,9 @@ ml/weights/
 
 # CV training data
 ml/cv/data/
+# Build output
+admin/dist/
+
+# Local data
+backend/local_storage/
+backend/chroma_db/

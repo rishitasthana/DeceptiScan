@@ -83,8 +83,13 @@ def fuse_results(
     nlp_score = _nlp_subscores(nlp_results)
     cv_score = _cv_subscores(cv_results)
 
-    # Weighted average, clamped to [1, 10]
-    fused = nlp_weight * nlp_score + cv_weight * cv_score
+    if cv_results:
+        total_weight = (nlp_weight + cv_weight) or 1.0
+        fused = (nlp_weight * nlp_score + cv_weight * cv_score) / total_weight
+    else:
+        # No screenshot was analysed, so an absent score must not dilute the text score.
+        fused = nlp_score
+    # Clamp to [1, 10]
     fused = max(1.0, min(10.0, fused))
 
     return RiskScore(
