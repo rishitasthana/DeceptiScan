@@ -15,6 +15,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
@@ -175,9 +176,9 @@ async def collect(port: int, client: httpx.AsyncClient, url: str) -> str:
         await client.get(f"http://127.0.0.1:{port}/json/close/{target['id']}")
 
 
-async def run(urls: list[str]) -> None:
-    """Start Chrome, collect every page, and print the outcome of each."""
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+@asynccontextmanager
+async def open_chrome():
+    """Start Chrome with an empty profile, yield its DevTools port, then close it."""
     profile = Path(tempfile.mkdtemp(prefix="deceptiscan-chrome-"))
     chrome = subprocess.Popen([CHROME, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}",
                                "--no-first-run", "--disable-extensions", "--mute-audio", "about:blank"],
@@ -187,21 +188,26 @@ async def run(urls: list[str]) -> None:
             if (profile / "DevToolsActivePort").exists():
                 break
             await asyncio.sleep(0.1)
-        port = int((profile / "DevToolsActivePort").read_text().split()[0])
-        gate = asyncio.Semaphore(TABS)
-        async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
-            async def one(url: str) -> None:
-                async with gate:
-                    try:
-                        outcome = await asyncio.wait_for(collect(port, client, url), PAGE_SECONDS)
-                    except Exception as error:
-                        outcome = f"failed ({type(error).__name__}: {str(error)[:80]})"
-                    print(f"{outcome:8} {url}", flush=True)
-            await asyncio.gather(*(one(url) for url in urls))
+        yield int((profile / "DevToolsActivePort").read_text().split()[0])
     finally:
         chrome.terminate()
         chrome.wait(10)
         shutil.rmtree(profile, ignore_errors=True)
+
+
+async def run(urls: list[str]) -> None:
+    """Collect every page and print the outcome of each."""
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    gate = asyncio.Semaphore(TABS)
+    async with open_chrome() as port, httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
+        async def one(url: str) -> None:
+            async with gate:
+                try:
+                    outcome = await asyncio.wait_for(collect(port, client, url), PAGE_SECONDS)
+                except Exception as error:
+                    outcome = f"failed ({type(error).__name__}: {str(error)[:80]})"
+                print(f"{outcome:8} {url}", flush=True)
+        await asyncio.gather(*(one(url) for url in urls))
 
 
 if __name__ == "__main__":
