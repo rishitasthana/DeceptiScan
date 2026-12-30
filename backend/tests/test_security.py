@@ -273,3 +273,18 @@ def test_stored_scans_are_redacted():
     assert "a@b.com" not in stored.model_dump_json()
     assert stored.pdf_urls == ["https://bank.com/t.pdf"]
     assert scan.nlp_results[0].text == "Write to a@b.com now"
+
+
+async def test_extension_origin_passes_the_scan_preflight(client):
+    """The browser preflights the extension's scan request, so it must be allowed."""
+    headers = {"Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"}
+    extension = "chrome-extension://" + "abcdefghijklmnop" * 2
+
+    ok = await client.options("/analyze/full", headers={"Origin": extension, **headers})
+    assert ok.status_code == 200
+    assert ok.headers["access-control-allow-origin"] == extension
+
+    for origin in ("https://evil.example", extension + ".evil.example", "https://" + extension):
+        refused = await client.options("/analyze/full", headers={"Origin": origin, **headers})
+        assert refused.status_code == 400
+        assert "access-control-allow-origin" not in refused.headers

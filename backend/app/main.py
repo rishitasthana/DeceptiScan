@@ -72,9 +72,11 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
+        # Browsers send a CORS preflight for the extension's service worker even
+        # with host_permissions, so its origin must be accepted. The id of an
+        # unpacked extension differs per computer.
+        allow_origin_regex=r"chrome-extension://[a-p]{32}",
         # Auth uses headers, never cookies, so credentialed CORS is not needed.
-        # The extension calls the API from its service worker, which its
-        # host_permissions already exempt from CORS.
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH"],
         allow_headers=["Content-Type", "Authorization", "X-API-Key"],
