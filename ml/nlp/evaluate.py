@@ -10,18 +10,33 @@ import torch
 from sklearn.metrics import classification_report, precision_recall_fscore_support
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-from nlp.dataset import load_dataset
 from nlp.labels import NLP_LABELS
 
 _THRESHOLD = 0.5
 _MAX_LENGTH = 512
 
 
-def evaluate(model_dir: str = "weights/nlp_model") -> dict:
-    """Evaluate the NLP model on the validation split and save metrics.
+def load_examples(path: str) -> list[dict]:
+    """Read labelled examples from a JSONL file.
+
+    Args:
+        path: File with one {"text", "labels"} object per line.
+
+    Returns:
+        The examples, in file order.
+    """
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def evaluate(
+    model_dir: str = "weights/nlp_model", data_path: str = "data/val.jsonl"
+) -> dict:
+    """Evaluate the NLP model on the held-out validation file and save metrics.
 
     Args:
         model_dir: Path to the saved model directory.
+        data_path: Validation file that train_nlp.py does not train on.
 
     Returns:
         Dict of per-label precision, recall, F1 scores.
@@ -30,7 +45,7 @@ def evaluate(model_dir: str = "weights/nlp_model") -> dict:
     model = AutoModelForSequenceClassification.from_pretrained(model_dir)
     model.eval()
 
-    _, val_ds = load_dataset(split=0.8)
+    val_ds = load_examples(data_path)
 
     all_preds = []
     all_labels = []

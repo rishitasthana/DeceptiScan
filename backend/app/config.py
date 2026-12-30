@@ -65,6 +65,11 @@ class Settings(BaseSettings):
     nlp_model_path: str = "../ml/weights/nlp_model"
     cv_model_path: str = "../ml/weights/cv_model"
 
+    # ── Screenshot analysis ───────────────────────────────
+    # Off because the current image model scores no better than chance.
+    # Turn on only after retraining it and checking ml/cv/evaluate.py.
+    cv_enabled: bool = False
+
     # ── Score fusion ──────────────────────────────────────
     nlp_weight: float = Field(default=0.6, ge=0.0, le=1.0)
     cv_weight: float = Field(default=0.4, ge=0.0, le=1.0)

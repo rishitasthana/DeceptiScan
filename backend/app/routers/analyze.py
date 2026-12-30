@@ -7,6 +7,7 @@ import asyncio
 import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 
+from app.config import get_settings
 from app.models.scan import (
     FullAnalysisRequest,
     FullAnalysisResponse,
@@ -54,6 +55,8 @@ async def analyze_screenshot(request: ScreenshotAnalysisRequest) -> ScreenshotAn
     Returns:
         ScreenshotAnalysisResponse containing a list of UIPattern objects.
     """
+    if not get_settings().cv_enabled:
+        raise HTTPException(status_code=503, detail="Screenshot analysis is turned off")
     try:
         patterns = await asyncio.to_thread(
             get_cv_predictor().classify_screenshot, request.screenshot_b64

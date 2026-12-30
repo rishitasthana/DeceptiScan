@@ -57,3 +57,11 @@ def scan_doc() -> dict:
         "pdf_urls": [],
         "scanned_at": "2026-01-05T10:00:00Z",
     }
+
+
+@pytest.fixture
+def cv_on(monkeypatch):
+    """Turn the image model on for one test; it is off by default."""
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "cv_enabled", True)

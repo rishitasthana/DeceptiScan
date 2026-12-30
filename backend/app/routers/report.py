@@ -290,16 +290,22 @@ def _build_html_report(scan: ScanResult) -> str:
         <div class="section-title">UI / Visual Pattern Analysis ({len(cv_results)} patterns)</div>
         {"".join(cards)}"""
     else:
-        cv_section = """
+        # An analysed screenshot always has at least a "clean" result.
+        note = (
+            "No dark UI patterns detected in the screenshot"
+            if scan.cv_results
+            else "The screenshot was not analysed for this scan"
+        )
+        cv_section = f"""
         <div class="section-title">UI / Visual Pattern Analysis</div>
-        <div class="empty">No dark UI patterns detected in the screenshot</div>"""
+        <div class="empty">{note}</div>"""
 
     scanned_at_str = scan.scanned_at.strftime("%Y-%m-%d %H:%M UTC") if scan.scanned_at else "Unknown"
     nlp_count = len(nlp_results)
     cv_count = len(cv_results)
     total_count = nlp_count + cv_count
     nlp_pct = min(scan.risk_score.nlp_score * 10, 100)
-    cv_pct = min(scan.risk_score.cv_score * 10, 100)
+    cv_pct = min(scan.risk_score.cv_score * 10, 100) if scan.cv_results else 0
 
     return _HTML_REPORT.format(
         domain=escape(scan.domain),
@@ -309,7 +315,7 @@ def _build_html_report(scan: ScanResult) -> str:
         level=level,
         score=round(scan.risk_score.score, 1),
         nlp_score=round(scan.risk_score.nlp_score, 1),
-        cv_score=round(scan.risk_score.cv_score, 1),
+        cv_score=round(scan.risk_score.cv_score, 1) if scan.cv_results else "n/a",
         nlp_count=nlp_count,
         cv_count=cv_count,
         total_count=total_count,

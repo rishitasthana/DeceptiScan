@@ -36,7 +36,7 @@ async def test_analyze_text_short_input_rejected(client):
 
 
 @pytest.mark.asyncio
-async def test_analyze_screenshot_success(client):
+async def test_analyze_screenshot_success(client, cv_on):
     """POST /analyze/screenshot should return UI patterns for a valid base64 image."""
     import base64
     from PIL import Image

@@ -177,6 +177,7 @@ See `backend/.env.example` for all options. Key settings:
 | `PINECONE_API_KEY` | *(empty)* | Set to use Pinecone instead |
 | `USE_LOCAL_STORAGE` | `true` | Use local filesystem (no S3 key needed) |
 | `NLP_WEIGHT` | `0.6` | NLP contribution to risk score |
+| `CV_ENABLED` | `false` | Use the image model in scans. Off until it is retrained: it scores no better than chance |
 | `CV_WEIGHT` | `0.4` | CV contribution to risk score |
 | `ADMIN_API_KEY` | `dev-secret-change-me` | Admin endpoint auth key |
 

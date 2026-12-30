@@ -7,6 +7,7 @@ import uuid
 
 import structlog
 
+from app.config import get_settings
 from app.database import col_scan_history
 from app.models.scan import FullAnalysisRequest, ScanResult
 from app.services import rag_service
@@ -19,7 +20,7 @@ logger = structlog.get_logger(__name__)
 
 
 async def run_full_scan(request: FullAnalysisRequest) -> ScanResult:
-    """Run text and screenshot analysis and fuse them into one result.
+    """Run text and, when enabled, screenshot analysis and fuse them into one result.
 
     Args:
         request: Page text, optional screenshot, and page details.
@@ -29,7 +30,7 @@ async def run_full_scan(request: FullAnalysisRequest) -> ScanResult:
     """
     nlp_results = await asyncio.to_thread(get_nlp_predictor().classify_clauses, request.text)
     cv_results = []
-    if request.screenshot_b64:
+    if request.screenshot_b64 and get_settings().cv_enabled:
         cv_results = await asyncio.to_thread(
             get_cv_predictor().classify_screenshot, request.screenshot_b64
         )
