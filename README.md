@@ -22,7 +22,7 @@ Admin UI (React + Vite)
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### 1. Start Infrastructure
 
@@ -106,7 +106,7 @@ Open http://localhost:5173 and sign in with the `ADMIN_API_KEY` from `backend/.e
 
 ---
 
-## 📡 API Endpoints
+##  API Endpoints
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -132,7 +132,7 @@ Admin endpoints need the `X-API-Key` header.
 
 ---
 
-## 🔒 Security and Privacy
+##  Security and Privacy
 
 - Set `APP_ENV=production` on a server. The API then refuses to start with weak or published secrets.
 - Also set `ALLOWED_HOSTS` and `CORS_ORIGINS` to your own addresses, and serve the API over HTTPS.
@@ -142,7 +142,7 @@ Admin endpoints need the `X-API-Key` header.
 
 ---
 
-## 🤖 ML Models
+##  ML Models
 
 ### NLP: Legal-BERT Multi-label Classifier
 
@@ -165,7 +165,7 @@ Both models fall back to **heuristic mock classifiers** when weights are absent,
 
 ---
 
-## 🔧 Environment Variables
+##  Environment Variables
 
 See `backend/.env.example` for all options. Key settings:
 
@@ -182,7 +182,7 @@ See `backend/.env.example` for all options. Key settings:
 
 ---
 
-## 🧪 Running Tests
+##  Running Tests
 
 ```bash
 cd backend
@@ -191,7 +191,7 @@ pytest tests/ -v --asyncio-mode=auto
 
 ---
 
-## 📁 Project Structure
+##  Project Structure
 
 ```
 dark-pattern-detector/
@@ -207,7 +207,7 @@ dark-pattern-detector/
 
 ---
 
-## ☁️ Deployment
+##  Deployment
 
 This section describes how to host the **Admin UI** (`admin/`) as a static website on AWS S3.
 
@@ -274,7 +274,7 @@ aws s3api put-bucket-policy \
   --policy file://bucket-policy.json
 ```
 
-> ⚠️ **Never commit `bucket-policy.json` with a real account ID or bucket ARN into version control.**
+>  **Never commit `bucket-policy.json` with a real account ID or bucket ARN into version control.**
 > Generate it on the fly or keep it in a gitignored local file.
 
 ---
