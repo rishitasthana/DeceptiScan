@@ -97,6 +97,7 @@
           <div class="pattern-content">
             <span class="pattern-label">${esc(_humanize(label))}</span>
             <p class="pattern-desc">${esc(explanation)}</p>
+            ${quoteElement(p, "pattern-desc")?.outerHTML || ""}
             ${p.recommendation ? `<p class="pattern-desc"><strong>What you can do:</strong> ${esc(p.recommendation)}</p>` : ""}
           </div>
         </div>`;
@@ -329,7 +330,8 @@
         ${top_patterns && top_patterns.length > 0 ? `
         <div class="dpd-patterns">
           ${patternHTML}
-        </div>` : ""}
+        </div>` : `
+        <p class="pattern-desc" style="padding: 0 20px 16px; text-align: center;">No dark patterns found in the text of this page.</p>`}
 
         <div class="dpd-footer">
           <button class="dpd-btn-primary" id="dpd-highlight-btn">Highlight on Page</button>

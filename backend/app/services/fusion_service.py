@@ -105,7 +105,10 @@ def get_top_patterns(
     cv_results: List[UIPattern],
     top_k: int = 3,
 ) -> List[Union[LabeledClause, UIPattern]]:
-    """Return the top-k most severe patterns across both modalities.
+    """Return the k most severe kinds of pattern across both modalities.
+
+    Each kind is listed once, by its most severe clause, with the number of
+    clauses that show it.
 
     Args:
         nlp_results: Classified NLP clauses.
@@ -120,4 +123,13 @@ def get_top_patterns(
         *[p for p in cv_results if p.label != CVLabel.clean],
     ]
     combined.sort(key=lambda x: x.severity, reverse=True)
-    return combined[:top_k]
+
+    kinds: dict[str, List[Union[LabeledClause, UIPattern]]] = {}
+    for item in combined:
+        label = item.label if isinstance(item, UIPattern) else item.labels[0]
+        kinds.setdefault(label.value, []).append(item)
+    return [
+        items[0].model_copy(update={"occurrences": len(items)})
+        if isinstance(items[0], LabeledClause) else items[0]
+        for items in list(kinds.values())[:top_k]
+    ]

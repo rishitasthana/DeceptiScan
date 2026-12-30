@@ -142,6 +142,8 @@ function patternCard(pattern) {
   header.append(make("span", "pattern-title", humanize(label)), badge);
   const content = make("div", "pattern-content");
   content.append(header, make("p", "pattern-desc", pattern.explanation || pattern.description || ""));
+  const quote = quoteElement(pattern, "pattern-desc");
+  if (quote) content.append(quote);
   if (pattern.recommendation) {
     content.append(make("p", "pattern-desc", `What you can do: ${pattern.recommendation}`));
   }
@@ -183,13 +185,14 @@ function renderResult(scanResult) {
   // Risk badge
   const badge = document.getElementById("risk-badge");
   const badgeText = document.getElementById("risk-badge-text");
-  badgeText.textContent = `${risk_score.level} Risk Detected`.toUpperCase();
+  badgeText.textContent = `${risk_score.level} Risk${top_patterns.length ? " Detected" : ""}`.toUpperCase();
   badge.style.background = bg;
   badge.style.color = color;
 
   // Patterns. Built from DOM nodes, because this text comes from web pages.
   const container = document.getElementById("patterns-container");
   container.classList.toggle("hidden", top_patterns.length === 0);
+  document.getElementById("no-patterns").classList.toggle("hidden", top_patterns.length > 0);
   document.getElementById("patterns-list").replaceChildren(...top_patterns.slice(0, 3).map(patternCard));
 
   document.getElementById("view-report-btn").onclick = () => openReport(scan_id);
@@ -296,7 +299,7 @@ async function requestScan(tabId) {
   try {
     return await chrome.tabs.sendMessage(tabId, message);
   } catch {
-    await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["quote.js", "content.js"] });
     return chrome.tabs.sendMessage(tabId, message);
   }
 }

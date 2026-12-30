@@ -65,6 +65,10 @@ class LabeledClause(BaseModel):
     )
     explanation: Optional[str] = Field(None, description="Plain-English explanation")
     recommendation: Optional[str] = Field(None, description="What the reader can do about it")
+    evidence: List[str] = Field(
+        default_factory=list, description="Words in the clause that show the first label"
+    )
+    occurrences: int = Field(1, ge=1, description="In top_patterns: clauses that show this pattern")
 
 
 # ── CV results ────────────────────────────────────────────────────────────────

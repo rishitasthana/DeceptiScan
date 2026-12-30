@@ -36,6 +36,19 @@ _NEGATED_SHARING = re.compile(
 _CONFIDENCE = 0.8
 
 
+def rule_evidence(label: str, sentence: str) -> list[str]:
+    """Return the wording that triggered a rule-based label.
+
+    Args:
+        label: One of the RULES labels.
+        sentence: Clause text.
+
+    Returns:
+        The matched phrases.
+    """
+    return [m.group().strip() for p in RULES[label] if (m := p.search(sentence))]
+
+
 def match_rules(sentence: str) -> dict[str, float]:
     """Return the rule-based labels that apply to a clause.
 

@@ -38,7 +38,7 @@ def redact_scan(scan: ScanResult) -> ScanResult:
     def clean(item):
         """Redact clause text; UI patterns hold no page text."""
         if isinstance(item, LabeledClause):
-            return item.model_copy(update={"text": redact(item.text)})
+            return item.model_copy(update={"text": redact(item.text), "evidence": [redact(e) for e in item.evidence]})
         return item
 
     return scan.model_copy(
