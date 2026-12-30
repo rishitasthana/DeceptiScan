@@ -70,3 +70,22 @@ async def test_pdf_renders_without_loading_resources(scan_doc):
     except PdfUnavailableError:
         pytest.skip("WeasyPrint system libraries are not installed")
     assert pdf.startswith(b"%PDF")
+
+
+def test_pdf_template_counts_flagged_clauses(scan_doc):
+    """The heading matches the listed clauses, and an unused image model has no score."""
+    from app.models.scan import ScanResult
+    from app.services.pdf_service import _jinja_env
+
+    scan_doc["nlp_results"] = [
+        {"text": "Only 3 left!", "labels": ["urgency_language"], "severity": 0.4},
+        {"text": "Personal loan in Delhi", "labels": ["clean"], "severity": 0},
+    ]
+    html = _jinja_env.get_template("report.html").render(scan=ScanResult(**scan_doc), now="now")
+    assert "1 of 2 clauses flagged" in html
+    assert "Only 3 left!" in html and "Personal loan in Delhi" not in html
+    assert "screenshot not analysed" in html
+
+    scan_doc["nlp_results"] = scan_doc["nlp_results"][1:]
+    html = _jinja_env.get_template("report.html").render(scan=ScanResult(**scan_doc), now="now")
+    assert "No dark patterns detected in the text" in html
