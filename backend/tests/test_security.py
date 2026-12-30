@@ -218,7 +218,7 @@ def _png(width: int, height: int) -> str:
 
 
 @pytest.mark.parametrize("image", ["not base64!", base64.b64encode(b"hello").decode(), _png(9000, 9000)])
-async def test_bad_screenshots_are_client_errors(client, image):
+async def test_bad_screenshots_are_client_errors(client, image, cv_on):
     """Garbage and decompression bombs are refused before decoding pixels."""
     response = await client.post("/analyze/screenshot", json={"screenshot_b64": image})
     assert response.status_code == 400

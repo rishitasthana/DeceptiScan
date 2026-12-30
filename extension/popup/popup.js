@@ -412,7 +412,9 @@ function bindResultEvents(tab) {
           row.prepend(make("strong", "", humanize(r.label)));
           return row;
         })
-        : [make("p", "", "No visual dark patterns detected on this page.")])
+        : [make("p", "", (currentScan.cv_results || []).length
+            ? "No visual dark patterns detected on this page."
+            : "Visual analysis was not run for this scan.")])
     );
   };
 }

@@ -130,3 +130,49 @@ def test_celery_task_stores_the_scan():
     connect.assert_awaited_once()
     close.assert_awaited_once()
     assert result["scan_id"]
+
+
+def _screenshot() -> str:
+    """Create a noisy base64 PNG that the image model reacts to."""
+    import base64
+    import io
+    import os
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.frombytes("RGB", (64, 64), os.urandom(64 * 64 * 3)).save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+async def test_image_model_is_off_by_default(client):
+    """A screenshot changes nothing in a scan while the image model is off."""
+    page = {"text": "A processing fee applies to every payment you make.", "domain": "a.com"}
+    plain = (await client.post("/analyze/full", json=page)).json()["data"]
+    shot = (await client.post(
+        "/analyze/full", json={**page, "screenshot_b64": _screenshot()}
+    )).json()["data"]
+    assert shot["cv_results"] == []
+    assert shot["risk_score"] == plain["risk_score"]
+
+    direct = await client.post("/analyze/screenshot", json={"screenshot_b64": _screenshot()})
+    assert direct.status_code == 503
+
+
+async def test_image_model_can_be_turned_on(client, cv_on):
+    """With the setting on, a screenshot is analysed as part of the scan."""
+    page = {"text": "A processing fee applies to every payment you make.", "domain": "a.com"}
+    body = (await client.post(
+        "/analyze/full", json={**page, "screenshot_b64": _screenshot()}
+    )).json()["data"]
+    assert body["cv_results"]
+
+
+def test_report_says_when_the_screenshot_was_not_analysed(scan_doc):
+    """A report must not claim an unchecked screenshot was free of patterns."""
+    from app.models.scan import ScanResult
+    from app.routers.report import _build_html_report
+
+    html = _build_html_report(ScanResult(**{**scan_doc, "cv_results": []}))
+    assert "The screenshot was not analysed" in html
+    assert "No dark UI patterns detected in the screenshot" not in html
