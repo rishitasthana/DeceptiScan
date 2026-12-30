@@ -9,7 +9,7 @@
   .score-badge {
     display: inline-block; padding: 8px 20px; border-radius: 20px;
     font-size: 24px; font-weight: bold; color: white;
-    background: {% if scan.risk_score.level == 'critical' %}#e94560{% elif scan.risk_score.level == 'high' %}#f5a623{% elif scan.risk_score.level == 'medium' %}#f8d800{% else %}#4caf50{% endif %};
+    background: {% if scan.risk_score.level == 'critical' %}#e94560{% elif scan.risk_score.level == 'high' %}#f5a623{% elif scan.risk_score.level == 'medium' %}#b27d00{% else %}#4caf50{% endif %};
   }
   .clause { background: #f9f9f9; border-left: 4px solid #e94560; padding: 12px; margin: 10px 0; border-radius: 4px; }
   .label { display: inline-block; background: #e94560; color: white; font-size: 11px; padding: 2px 8px; border-radius: 10px; margin: 2px; }
@@ -22,17 +22,18 @@
 </style>
 </head>
 <body>
-<h1>🔍 Dark Pattern Detection Report</h1>
+<h1>Dark Pattern Detection Report</h1>
 <p class="meta">Domain: <strong>{{ scan.domain }}</strong> &nbsp;|&nbsp; Scanned: {{ scan.scanned_at.strftime('%Y-%m-%d %H:%M UTC') }} &nbsp;|&nbsp; Scan ID: {{ scan.scan_id }}</p>
 
 <h2>Overall Risk Score</h2>
 <div class="score-badge">{{ scan.risk_score.score }} / 10 &nbsp; ({{ scan.risk_score.level | upper }})</div>
-<p>NLP Score: {{ scan.risk_score.nlp_score }} &nbsp;|&nbsp; CV Score: {{ scan.risk_score.cv_score }}</p>
+<p>NLP Score: {{ scan.risk_score.nlp_score }} &nbsp;|&nbsp; CV Score: {{ scan.risk_score.cv_score if scan.cv_results else "n/a (screenshot not analysed)" }}</p>
 
+{% set flagged = scan.nlp_results | selectattr("severity", "gt", 0) | list %}
 {% if scan.nlp_results %}
-<h2>T&C Clause Analysis ({{ scan.nlp_results | length }} clauses)</h2>
-{% for clause in scan.nlp_results %}
-{% if clause.severity > 0.1 %}
+<h2>T&amp;C Clause Analysis ({{ flagged | length }} of {{ scan.nlp_results | length }} clauses flagged)</h2>
+{% if not flagged %}<p>No dark patterns detected in the text.</p>{% endif %}
+{% for clause in flagged %}
 <div class="clause">
   <p>{{ clause.text }}</p>
   {% for lbl in clause.labels %}
@@ -41,7 +42,6 @@
   <br><small class="meta">Severity: {{ "%.2f"|format(clause.severity) }} &nbsp;|&nbsp; {{ clause.explanation }}</small>
   {% if clause.recommendation %}<br><small><strong>What you can do:</strong> {{ clause.recommendation }}</small>{% endif %}
 </div>
-{% endif %}
 {% endfor %}
 {% endif %}
 

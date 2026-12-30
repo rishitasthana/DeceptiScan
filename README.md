@@ -27,10 +27,12 @@ Admin UI (React + Vite)
 ### 1. Start Infrastructure
 
 ```bash
-docker-compose up -d
+docker compose up -d mongodb redis
 ```
 
-This starts MongoDB (port 27017) and Redis (port 6379).
+This starts MongoDB (port 27017) and Redis (port 6379). Without the two names it
+also starts the backend in Docker on port 8000. In that case skip step 2, because
+two backends on the same port make scans fail.
 
 ---
 
