@@ -11,7 +11,8 @@ import structlog
 
 from app.config import get_settings
 from app.models.scan import LabeledClause, NLPLabel
-from app.services.pattern_rules import RULES, match_rules
+from app.services.pattern_evidence import find_evidence
+from app.services.pattern_rules import RULES, match_rules, rule_evidence
 
 logger = structlog.get_logger(__name__)
 
@@ -193,16 +194,20 @@ def _label_clause(sentence: str, scores: dict[str, float]) -> LabeledClause:
         The LabeledClause, with its most severe label first.
     """
     scores = {**scores, **match_rules(sentence)}
+    evidence = {
+        lbl: rule_evidence(lbl, sentence) if lbl in RULES else find_evidence(lbl, sentence)
+        for lbl, score in scores.items()
+        if score >= _THRESHOLD and lbl != "clean"
+    }
 
     def severity_of(label: str) -> float:
         """Weight a label's confidence by how harmful the pattern is."""
         return _LABEL_SEVERITY.get(label, 0.0) * scores.get(label, 0.0)
 
+    # A label without supporting words is a guess of the classifier, so it is dropped.
     # "clean" cannot hold for a clause that also shows a pattern.
     detected = sorted(
-        (lbl for lbl, score in scores.items() if score >= _THRESHOLD and lbl != "clean"),
-        key=severity_of,
-        reverse=True,
+        (lbl for lbl, phrases in evidence.items() if phrases), key=severity_of, reverse=True
     ) or ["clean"]
     primary = detected[0]
 
@@ -213,6 +218,7 @@ def _label_clause(sentence: str, scores: dict[str, float]) -> LabeledClause:
         severity=round(severity_of(primary), 4),
         explanation=_LABEL_EXPLANATIONS.get(primary, ""),
         recommendation=_LABEL_RECOMMENDATIONS.get(primary),
+        evidence=evidence.get(primary, []),
     )
 
 
