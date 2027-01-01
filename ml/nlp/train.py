@@ -1,134 +1,185 @@
-"""Fine-tune Legal-BERT for multi-label T&C dark pattern classification."""
+"""Train and check the text classifier on the labelled lines.
+
+First each line is scored by a model that never saw its site (cross-validation).
+Then the final model is trained on every training line.
+The test set is not touched here. Run from the ml folder:
+    python nlp/train.py --dry-run
+    python nlp/train.py --epochs 4
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
-from typing import List
+import random
+import sys
+import time
+from pathlib import Path
+
+# Transformers would otherwise download and run extra code from the Hugging Face site.
+os.environ.setdefault("USE_HUB_KERNELS", "NO")
 
 import numpy as np
 import torch
-from datasets import Dataset
-from sklearn.metrics import f1_score
-from transformers import (
-    AutoModelForSequenceClassification,
-    AutoTokenizer,
-    Trainer,
-    TrainingArguments,
-)
+from sklearn.metrics import precision_recall_fscore_support
+from sklearn.model_selection import GroupKFold
+from torch.utils.data import DataLoader
+from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_linear_schedule_with_warmup
 
-from nlp.dataset import load_dataset
-from nlp.labels import NLP_ID2LABEL, NLP_LABEL2ID, NLP_LABELS
+ML_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ML_DIR))
+from nlp.labels import NLP_ID2LABEL, NLP_LABEL2ID, NLP_LABELS  # noqa: E402
 
 MODEL_NAME = "nlpaueb/legal-bert-base-uncased"
-OUTPUT_DIR = "weights/nlp_model"
-MAX_LENGTH = 512
+TRAIN_FILE = ML_DIR / "data/external/text_split/train.jsonl"
+OUTPUT_DIR = ML_DIR / "weights/nlp_candidate"  # not the folder the backend loads
+MAX_LENGTH = 192
+THRESHOLD = 0.5
+CLEAN = NLP_LABEL2ID["clean"]
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
 
-def tokenize_function(examples: dict, tokenizer) -> dict:
-    """Tokenize a batch of examples.
-
-    Args:
-        examples: Batch dict with 'text' and 'labels' keys.
-        tokenizer: HuggingFace tokenizer.
-
-    Returns:
-        Dict with input_ids, attention_mask, labels as float tensors.
-    """
-    result = tokenizer(
-        examples["text"],
-        padding="max_length",
-        max_length=MAX_LENGTH,
-        truncation=True,
-    )
-    result["labels"] = [list(map(float, lbl)) for lbl in examples["labels"]]
-    return result
+def load_rows(path: Path) -> list[dict]:
+    """Read labelled lines and turn label names into 0/1 vectors."""
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    for row in rows:
+        row["target"] = [float(label in row["labels"]) for label in NLP_LABELS]
+    return rows
 
 
-def compute_metrics(eval_pred) -> dict:
-    """Compute micro F1 score for multi-label classification.
+def batches(rows: list[dict], tokenizer, batch_size: int, shuffle: bool) -> DataLoader:
+    """Group rows into padded batches."""
 
-    Args:
-        eval_pred: Tuple of (logits, labels) arrays.
+    def collate(part: list[dict]) -> dict:
+        batch = tokenizer([r["text"] for r in part], padding=True, truncation=True, max_length=MAX_LENGTH, return_tensors="pt")
+        batch["labels"] = torch.tensor([r["target"] for r in part])
+        return batch
 
-    Returns:
-        Dict with 'f1' key.
-    """
-    logits, labels = eval_pred
-    probs = torch.sigmoid(torch.tensor(logits)).numpy()
-    preds = (probs >= 0.5).astype(int)
-    f1 = f1_score(labels, preds, average="micro", zero_division=0)
-    return {"f1": f1}
+    return DataLoader(rows, batch_size=batch_size, shuffle=shuffle, collate_fn=collate)
 
 
-def train(epochs: int = 5, batch_size: int = 8, dry_run: bool = False) -> None:
-    """Fine-tune Legal-BERT on the dark pattern classification task.
-
-    Args:
-        epochs: Number of training epochs.
-        batch_size: Per-device training batch size.
-        dry_run: If True, run only 1 step to verify the pipeline.
-    """
-    print(f"Loading tokenizer: {MODEL_NAME}")
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-
-    print("Loading dataset...")
-    train_ds, val_ds = load_dataset(split=0.8)
-
-    tokenized_train = train_ds.map(
-        lambda ex: tokenize_function(ex, tokenizer), batched=True
-    )
-    tokenized_val = val_ds.map(
-        lambda ex: tokenize_function(ex, tokenizer), batched=True
-    )
-
-    print(f"Loading model: {MODEL_NAME}")
+def fit(rows: list[dict], tokenizer, args: argparse.Namespace):
+    """Fine-tune one model. Rare labels count for more in the loss."""
+    torch.manual_seed(args.seed)
+    random.seed(args.seed)
     model = AutoModelForSequenceClassification.from_pretrained(
-        MODEL_NAME,
+        args.base_model,
         num_labels=len(NLP_LABELS),
         problem_type="multi_label_classification",
         id2label=NLP_ID2LABEL,
         label2id=NLP_LABEL2ID,
-    )
+    ).to(DEVICE)
+    # Start the last layer afresh, also when the base is an earlier classifier.
+    torch.nn.init.normal_(model.classifier.weight, std=0.02)
+    torch.nn.init.zeros_(model.classifier.bias)
 
-    training_args = TrainingArguments(
-        output_dir=OUTPUT_DIR,
-        num_train_epochs=1 if dry_run else epochs,
-        max_steps=1 if dry_run else -1,
-        per_device_train_batch_size=batch_size,
-        per_device_eval_batch_size=batch_size,
-        evaluation_strategy="epoch",
-        save_strategy="epoch",
-        load_best_model_at_end=True,
-        metric_for_best_model="f1",
-        logging_dir=os.path.join(OUTPUT_DIR, "logs"),
-        logging_steps=10,
-        fp16=torch.cuda.is_available(),
-        report_to="none",
-    )
+    positives = np.array([r["target"] for r in rows]).sum(axis=0)
+    weights = np.sqrt((len(rows) - positives) / np.maximum(positives, 1)).clip(1, 10)
+    loss_fn = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(weights, dtype=torch.float32, device=DEVICE))
 
-    trainer = Trainer(
-        model=model,
-        args=training_args,
-        train_dataset=tokenized_train,
-        eval_dataset=tokenized_val,
-        compute_metrics=compute_metrics,
-    )
+    loader = batches(rows, tokenizer, args.batch_size, shuffle=True)
+    steps = 2 if args.dry_run else len(loader) * args.epochs
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=0.01)
+    schedule = get_linear_schedule_with_warmup(optimizer, steps // 10, steps)
+    scaler = torch.amp.GradScaler(DEVICE, enabled=DEVICE == "cuda")
+    model.train()
+    done = 0
+    while done < steps:
+        for batch in loader:
+            batch = batch.to(DEVICE)
+            labels = batch.pop("labels")
+            with torch.autocast(DEVICE, dtype=torch.float16, enabled=DEVICE == "cuda"):
+                logits = model(**batch).logits
+            loss = loss_fn(logits.float(), labels)
+            scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            scaler.step(optimizer)
+            scaler.update()
+            optimizer.zero_grad()
+            schedule.step()
+            done += 1
+            if done >= steps:
+                break
+    return model
 
-    print("Starting training...")
-    trainer.train()
 
-    print(f"Saving model to {OUTPUT_DIR}")
-    trainer.save_model(OUTPUT_DIR)
-    tokenizer.save_pretrained(OUTPUT_DIR)
-    print("Training complete.")
+@torch.no_grad()
+def predict(model, rows: list[dict], tokenizer, batch_size: int = 32) -> np.ndarray:
+    """Return one score per label for every row."""
+    model.eval()
+    scores = [
+        torch.sigmoid(model(**{k: v.to(DEVICE) for k, v in batch.items() if k != "labels"}).logits.float()).cpu().numpy()
+        for batch in batches(rows, tokenizer, batch_size, shuffle=False)
+    ]
+    return np.concatenate(scores)
+
+
+def report(rows: list[dict], scores: np.ndarray) -> dict:
+    """Print and return precision, recall and F1 per label, and false flags on clean lines."""
+    truth = np.array([r["target"] for r in rows]).astype(int)
+    guess = (scores >= THRESHOLD).astype(int)
+    precision, recall, f1, count = precision_recall_fscore_support(truth, guess, average=None, zero_division=0)
+    clean = truth[:, CLEAN] == 1
+    false_flags = float(np.delete(guess[clean], CLEAN, axis=1).any(axis=1).mean() * 100)
+    result = {
+        "labels": {
+            name: {"precision": round(float(p), 3), "recall": round(float(r), 3), "f1": round(float(f), 3), "lines": int(n)}
+            for name, p, r, f, n in zip(NLP_LABELS, precision, recall, f1, count)
+        },
+        "macro_f1": round(float(f1.mean()), 3),
+        "false_flags_per_100_clean": round(false_flags, 1),
+    }
+    print(f"{'label':<20}{'precision':>10}{'recall':>8}{'F1':>7}{'lines':>7}")
+    for name, m in result["labels"].items():
+        print(f"{name:<20}{m['precision']:>10.2f}{m['recall']:>8.2f}{m['f1']:>7.2f}{m['lines']:>7}")
+    print(f"average F1 {result['macro_f1']:.2f}, false flags per 100 clean lines {false_flags:.1f}", flush=True)
+    return result
+
+
+def main() -> None:
+    """Cross-validate, then train and save the final model."""
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--base-model", default=MODEL_NAME, help="model name or local folder to start from")
+    parser.add_argument("--train-file", type=Path, default=TRAIN_FILE)
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
+    parser.add_argument("--epochs", type=int, default=4)
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--learning-rate", type=float, default=3e-5)
+    parser.add_argument("--folds", type=int, default=5)
+    parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--dry-run", action="store_true", help="two steps per model, nothing saved")
+    args = parser.parse_args()
+
+    rows = load_rows(args.train_file)
+    tokenizer = AutoTokenizer.from_pretrained(args.base_model)
+    print(f"{len(rows)} lines, {len({r['group'] for r in rows})} sites, on {DEVICE}, from {args.base_model}", flush=True)
+
+    scores = np.zeros((len(rows), len(NLP_LABELS)))
+    splitter = GroupKFold(n_splits=args.folds, shuffle=True, random_state=args.seed)
+    for fold, (train_ids, held_ids) in enumerate(splitter.split(rows, groups=[r["group"] for r in rows]), 1):
+        start = time.time()
+        model = fit([rows[i] for i in train_ids], tokenizer, args)
+        scores[held_ids] = predict(model, [rows[i] for i in held_ids], tokenizer)
+        del model
+        torch.cuda.empty_cache()
+        print(f"fold {fold} of {args.folds} done in {time.time() - start:.0f} s", flush=True)
+    result = report(rows, scores)
+    if args.dry_run:
+        return
+
+    model = fit(rows, tokenizer, args)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    model.save_pretrained(args.output_dir)
+    tokenizer.save_pretrained(args.output_dir)
+    settings = {k: str(v) for k, v in vars(args).items()}
+    (args.output_dir / "cross_validation.json").write_text(json.dumps({"settings": settings, **result}, indent=2), encoding="utf-8")
+    with open(args.output_dir / "cross_validation_scores.jsonl", "w", encoding="utf-8") as f:
+        for row, score in zip(rows, scores):
+            f.write(json.dumps({"text": row["text"], "labels": row["labels"], "scores": [round(float(s), 3) for s in score]}, ensure_ascii=False) + "\n")
+    print(f"saved to {args.output_dir}")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Fine-tune Legal-BERT for dark pattern classification")
-    parser.add_argument("--epochs", type=int, default=5)
-    parser.add_argument("--batch-size", type=int, default=8)
-    parser.add_argument("--dry-run", action="store_true", help="Run 1 step to verify pipeline")
-    args = parser.parse_args()
-    train(epochs=args.epochs, batch_size=args.batch_size, dry_run=args.dry_run)
+    main()

@@ -69,8 +69,9 @@ pip install -r requirements.txt
 # NLP model dry-run test
 python nlp/train.py --dry-run
 
-# Full NLP training (requires GPU recommended)
-python nlp/train.py --epochs 10
+# Full NLP training: scores every line by site, then saves to weights/nlp_candidate
+# Needs ml/data/external/text_split/train.jsonl (see ml/data/split_text.py)
+python nlp/train.py --epochs 5
 
 # CV model dry-run test
 python cv/train.py --dry-run
