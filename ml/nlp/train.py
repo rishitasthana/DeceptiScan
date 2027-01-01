@@ -143,6 +143,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base-model", default=MODEL_NAME, help="model name or local folder to start from")
     parser.add_argument("--train-file", type=Path, default=TRAIN_FILE)
+    parser.add_argument("--extra-file", type=Path, help="more lines to train on; they are never scored")
     parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=16)
@@ -153,14 +154,17 @@ def main() -> None:
     args = parser.parse_args()
 
     rows = load_rows(args.train_file)
+    extra = load_rows(args.extra_file) if args.extra_file else []
     tokenizer = AutoTokenizer.from_pretrained(args.base_model)
-    print(f"{len(rows)} lines, {len({r['group'] for r in rows})} sites, on {DEVICE}, from {args.base_model}", flush=True)
+    print(f"{len(rows)} lines and {len(extra)} extra, {len({r['group'] for r in rows})} sites, on {DEVICE}, from {args.base_model}", flush=True)
 
     scores = np.zeros((len(rows), len(NLP_LABELS)))
     splitter = GroupKFold(n_splits=args.folds, shuffle=True, random_state=args.seed)
     for fold, (train_ids, held_ids) in enumerate(splitter.split(rows, groups=[r["group"] for r in rows]), 1):
         start = time.time()
-        model = fit([rows[i] for i in train_ids], tokenizer, args)
+        held_sites = {rows[i]["group"] for i in held_ids}
+        more = [row for row in extra if row["group"] not in held_sites]
+        model = fit([rows[i] for i in train_ids] + more, tokenizer, args)
         scores[held_ids] = predict(model, [rows[i] for i in held_ids], tokenizer)
         del model
         torch.cuda.empty_cache()
@@ -169,7 +173,7 @@ def main() -> None:
     if args.dry_run:
         return
 
-    model = fit(rows, tokenizer, args)
+    model = fit(rows + extra, tokenizer, args)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(args.output_dir)
     tokenizer.save_pretrained(args.output_dir)
