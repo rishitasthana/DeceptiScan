@@ -18,6 +18,18 @@ def _any(*alternatives: str) -> re.Pattern:
 _FEE = _any(
     r"(?:\w+\s+)?(?:fees?|charges?|costs?|expenses|penalt(?:y|ies)|surcharges?|commissions?|tariffs?)",
 )
+_MONEY = _any(
+    r"(?:\w+\s+)?(?:fees?|charges?|costs?|expenses|penalt(?:y|ies)|surcharges?|commissions?|tariffs?|prices?|payments?|purchases?|taxes|levies|duty)",
+)
+# Costs that are extra, can change, leave out tax or are never paid back.
+_EXTRA = _any(
+    r"non[- ]?refundable", r"not (?:be )?refund(?:able|ed)", r"non[- ]?cancell?able", r"exclusive of", r"in addition to",
+    r"(?:do|does) not include (?:\w+\s+){0,3}tax(?:es)?", r"(?<!no )(?<!without )(?:additional|extra|separate)\s+(?:\w+\s+){0,3}(?:fees?|charges?|costs?|taxes)", r"charged separately",
+    r"(?:may|might|can|could|will|shall|reserves? the right to|entitled to)\s+(?:\w+\s+){0,4}(?:charged?|chargeable|lev(?:y|ied)|impose|incur|appl(?:y|icable))",
+    r"(?:fees?|charges?|prices?|costs?|rates?)\b[^.]{0,60}\b(?:subject to change|may (?:change|vary|increase)|from time to time)",
+    r"(?:change|increase|modify|revise|update)\s+(?:the|our|its|their|these|those|such|any|your)\s+(?:\w+\s+){0,2}(?:fees?|charges?|prices?|rates?)", r"without (?:prior )?notice", r"at actuals", r"as per actuals",
+    r"subject to (?:\w+\s+){0,4}(?:fees?|charges?|tax(?:es)?|change)",
+)
 _ELSEWHERE = _any(
     r"(?:schedule|annexure|appendix|exhibit|addendum|section|clause|supplement|booklet|compendium"
     r"|(?:tariff|separate) (?:sheet|document)|rate card|pricing (?:guide|circular)|available separately)(?:\s+(?:of\s+\w+|[A-Z]\b|[IVXL]+\b|\d+\w*))?",
@@ -68,13 +80,13 @@ _OPT_OUT = _any(
     r"cancel(?:s|l?ed|l?ing|lation)?", r"terminat(?:e|es|ed|ing|ion)", r"discontinu(?:e|es|ed|ing|ation)", r"withdraw(?:al|ing)?", r"deactivat\w+", r"clos(?:e|ing|ure)", r"exit",
 )
 
-# Every pattern of a label must be found.
-_REQUIRED: dict[str, tuple[re.Pattern, ...]] = {
-    "fee_burial": (_FEE, _ELSEWHERE),
-    "auto_renewal_trap": (_RENEWAL,),
-    "urgency_language": (_URGENCY,),
-    "ambiguous_opt_out": (_OPT_OUT,),
-    "misleading_free": (_FREE, _CATCH),
+# A label needs one of its groups, and every pattern in that group.
+_REQUIRED: dict[str, tuple[tuple[re.Pattern, ...], ...]] = {
+    "fee_burial": ((_FEE, _ELSEWHERE), (_MONEY, _EXTRA)),
+    "auto_renewal_trap": ((_RENEWAL,),),
+    "urgency_language": ((_URGENCY,),),
+    "ambiguous_opt_out": ((_OPT_OUT,),),
+    "misleading_free": ((_FREE, _CATCH),),
 }
 
 
@@ -88,8 +100,9 @@ def find_evidence(label: str, sentence: str) -> list[str]:
     Returns:
         The matched phrases, or an empty list when the label is unsupported.
     """
-    matches = [list(pattern.finditer(sentence)) for pattern in _REQUIRED[label]]
-    if not all(matches):
-        return []
-    ordered = sorted((m for found in matches for m in found), key=lambda m: m.start())
-    return list(dict.fromkeys(m.group().strip() for m in ordered))
+    for group in _REQUIRED[label]:
+        matches = [list(pattern.finditer(sentence)) for pattern in group]
+        if all(matches):
+            ordered = sorted((m for found in matches for m in found), key=lambda m: m.start())
+            return list(dict.fromkeys(m.group().strip() for m in ordered))
+    return []
