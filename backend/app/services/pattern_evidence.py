@@ -79,13 +79,22 @@ _OPT_OUT = _any(
     r"by not responding", r"(?:presumed|enabled|enrol?led|selected|opted in) (?:by default|unless)", r"by default",
     r"cancel(?:s|l?ed|l?ing|lation)?", r"terminat(?:e|es|ed|ing|ion)", r"discontinu(?:e|es|ed|ing|ation)", r"withdraw(?:al|ing)?", r"deactivat\w+", r"clos(?:e|ing|ure)", r"exit",
 )
+# Agreement that is assumed from using the service or sending a form. The line that
+# nearly every site has, "by using this site you agree to our terms", does not count.
+_BY_USE = _any(
+    r"continu(?:ed|ing|e|al)\s+(?:to\s+)?(?:\w+\s+){0,3}(?:use|usage|using|access|accessing|browse|browsing|hold)",
+    r"(?:use|usage|access)\s+(?:of\s+)?[^.]{0,80}\b(?:after|following)",
+    r"by (?:using|accessing|browsing|installing)\b(?![^.]*\b(?:agree(?:ing)? to|accept|bound by)\b[^.]*\bterms\b)", r"by (?:submitting|signing up|opting in)",
+    r"(?:shall|will|would) be (?:deemed|considered|construed|treated)", r"deemed (?:accept\w*|agree\w*|consent\w*|to (?:have )?\w+)", r"agree to receive",
+)
+_AGREED = _any(r"accept(?:s|ed|ance|ing)?", r"consent(?:s|ed|ing)?", r"agree(?:s|d|ment|ing)?", r"bound by")
 
 # A label needs one of its groups, and every pattern in that group.
 _REQUIRED: dict[str, tuple[tuple[re.Pattern, ...], ...]] = {
     "fee_burial": ((_FEE, _ELSEWHERE), (_MONEY, _EXTRA)),
     "auto_renewal_trap": ((_RENEWAL,),),
     "urgency_language": ((_URGENCY,),),
-    "ambiguous_opt_out": ((_OPT_OUT,),),
+    "ambiguous_opt_out": ((_OPT_OUT,), (_BY_USE, _AGREED)),
     "misleading_free": ((_FREE, _CATCH),),
 }
 

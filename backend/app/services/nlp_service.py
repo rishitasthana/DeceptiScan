@@ -22,7 +22,7 @@ _LABEL_EXPLANATIONS: dict[str, str] = {
     "fee_burial": "Hidden fees are buried in long paragraphs to avoid attention.",
     "auto_renewal_trap": "Subscription auto-renews without clear notice, making cancellation difficult.",
     "urgency_language": "Artificial urgency or scarcity pressure is used to rush the decision.",
-    "ambiguous_opt_out": "Opting out of data sharing or marketing is intentionally confusing.",
+    "ambiguous_opt_out": "Saying no is made hard, or you are taken to agree without being asked.",
     "misleading_free": "'Free' offer hides required purchases or automatic charges.",
     "confirmshaming": "The wording tries to make you feel guilty for saying no.",
     "forced_arbitration": "You give up the right to sue or join a class action.",
