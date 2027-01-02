@@ -18,6 +18,18 @@ def _any(*alternatives: str) -> re.Pattern:
 _FEE = _any(
     r"(?:\w+\s+)?(?:fees?|charges?|costs?|expenses|penalt(?:y|ies)|surcharges?|commissions?|tariffs?)",
 )
+_MONEY = _any(
+    r"(?:\w+\s+)?(?:fees?|charges?|costs?|expenses|penalt(?:y|ies)|surcharges?|commissions?|tariffs?|prices?|payments?|purchases?|taxes|levies|duty)",
+)
+# Costs that are extra, can change, leave out tax or are never paid back.
+_EXTRA = _any(
+    r"non[- ]?refundable", r"not (?:be )?refund(?:able|ed)", r"non[- ]?cancell?able", r"exclusive of", r"in addition to",
+    r"(?:do|does) not include (?:\w+\s+){0,3}tax(?:es)?", r"(?<!no )(?<!without )(?:additional|extra|separate)\s+(?:\w+\s+){0,3}(?:fees?|charges?|costs?|taxes)", r"charged separately",
+    r"(?:may|might|can|could|will|shall|reserves? the right to|entitled to)\s+(?:\w+\s+){0,4}(?:charged?|chargeable|lev(?:y|ied)|impose|incur|appl(?:y|icable))",
+    r"(?:fees?|charges?|prices?|costs?|rates?)\b[^.]{0,60}\b(?:subject to change|may (?:change|vary|increase)|from time to time)",
+    r"(?:change|increase|modify|revise|update)\s+(?:the|our|its|their|these|those|such|any|your)\s+(?:\w+\s+){0,2}(?:fees?|charges?|prices?|rates?)", r"without (?:prior )?notice", r"at actuals", r"as per actuals",
+    r"subject to (?:\w+\s+){0,4}(?:fees?|charges?|tax(?:es)?|change)",
+)
 _ELSEWHERE = _any(
     r"(?:schedule|annexure|appendix|exhibit|addendum|section|clause|supplement|booklet|compendium"
     r"|(?:tariff|separate) (?:sheet|document)|rate card|pricing (?:guide|circular)|available separately)(?:\s+(?:of\s+\w+|[A-Z]\b|[IVXL]+\b|\d+\w*))?",
@@ -67,14 +79,23 @@ _OPT_OUT = _any(
     r"by not responding", r"(?:presumed|enabled|enrol?led|selected|opted in) (?:by default|unless)", r"by default",
     r"cancel(?:s|l?ed|l?ing|lation)?", r"terminat(?:e|es|ed|ing|ion)", r"discontinu(?:e|es|ed|ing|ation)", r"withdraw(?:al|ing)?", r"deactivat\w+", r"clos(?:e|ing|ure)", r"exit",
 )
+# Agreement that is assumed from using the service or sending a form. The line that
+# nearly every site has, "by using this site you agree to our terms", does not count.
+_BY_USE = _any(
+    r"continu(?:ed|ing|e|al)\s+(?:to\s+)?(?:\w+\s+){0,3}(?:use|usage|using|access|accessing|browse|browsing|hold)",
+    r"(?:use|usage|access)\s+(?:of\s+)?[^.]{0,80}\b(?:after|following)",
+    r"by (?:using|accessing|browsing|installing)\b(?![^.]*\b(?:agree(?:ing)? to|accept|bound by)\b[^.]*\bterms\b)", r"by (?:submitting|signing up|opting in)",
+    r"(?:shall|will|would) be (?:deemed|considered|construed|treated)", r"deemed (?:accept\w*|agree\w*|consent\w*|to (?:have )?\w+)", r"agree to receive",
+)
+_AGREED = _any(r"accept(?:s|ed|ance|ing)?", r"consent(?:s|ed|ing)?", r"agree(?:s|d|ment|ing)?", r"bound by")
 
-# Every pattern of a label must be found.
-_REQUIRED: dict[str, tuple[re.Pattern, ...]] = {
-    "fee_burial": (_FEE, _ELSEWHERE),
-    "auto_renewal_trap": (_RENEWAL,),
-    "urgency_language": (_URGENCY,),
-    "ambiguous_opt_out": (_OPT_OUT,),
-    "misleading_free": (_FREE, _CATCH),
+# A label needs one of its groups, and every pattern in that group.
+_REQUIRED: dict[str, tuple[tuple[re.Pattern, ...], ...]] = {
+    "fee_burial": ((_FEE, _ELSEWHERE), (_MONEY, _EXTRA)),
+    "auto_renewal_trap": ((_RENEWAL,),),
+    "urgency_language": ((_URGENCY,),),
+    "ambiguous_opt_out": ((_OPT_OUT,), (_BY_USE, _AGREED)),
+    "misleading_free": ((_FREE, _CATCH),),
 }
 
 
@@ -88,8 +109,9 @@ def find_evidence(label: str, sentence: str) -> list[str]:
     Returns:
         The matched phrases, or an empty list when the label is unsupported.
     """
-    matches = [list(pattern.finditer(sentence)) for pattern in _REQUIRED[label]]
-    if not all(matches):
-        return []
-    ordered = sorted((m for found in matches for m in found), key=lambda m: m.start())
-    return list(dict.fromkeys(m.group().strip() for m in ordered))
+    for group in _REQUIRED[label]:
+        matches = [list(pattern.finditer(sentence)) for pattern in group]
+        if all(matches):
+            ordered = sorted((m for found in matches for m in found), key=lambda m: m.start())
+            return list(dict.fromkeys(m.group().strip() for m in ordered))
+    return []

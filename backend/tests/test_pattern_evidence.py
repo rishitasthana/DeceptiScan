@@ -21,8 +21,12 @@ from app.services.privacy_service import redact_scan
     ("urgency_language", "Plan your EMI around income"),
     ("urgency_language", "Process kafi easy tha, Itne jaldi funds mil jayenge socha nahi tha."),
     ("fee_burial", "Review the processing fee before accepting a personal loan offer."),
+    ("fee_burial", "You pay a recurring fee called a premium to keep your coverage active."),
+    ("fee_burial", "Cancel before the effective date without additional change fees."),
     ("auto_renewal_trap", "Repay in fixed monthly instalments."),
     ("ambiguous_opt_out", "Upload your salary slips to continue."),
+    ("ambiguous_opt_out", "By using this site you agree to our terms."),
+    ("ambiguous_opt_out", "You can continue to use your card after the update."),
 ])
 def test_guess_without_supporting_words_is_dropped(label, text):
     """Text of a real loan page is clean however sure the classifier is."""
@@ -35,8 +39,16 @@ def test_guess_without_supporting_words_is_dropped(label, text):
     ("misleading_free", "Get a free credit report, subject to a processing fee.", "free"),
     ("urgency_language", "Hurry! Only 2 left in stock.", "Hurry"),
     ("fee_burial", "Other charges are listed only in Annexure VI.", "listed only in"),
+    ("fee_burial", "All fees are non-refundable.", "non-refundable"),
+    ("fee_burial", "Prices are exclusive of taxes.", "exclusive of"),
+    ("fee_burial", "You are responsible for paying any additional charges.", "additional charges"),
+    ("fee_burial", "Our partners can increase their fees.", "increase their fees"),
+    ("fee_burial", "A convenience fee may be charged by our partners.", "may be charged"),
     ("auto_renewal_trap", "Your plan will automatically renew every year.", "automatically renew"),
     ("ambiguous_opt_out", "You are enrolled by default and may opt out by post.", "enrolled by default"),
+    ("ambiguous_opt_out", "Your continued use of the app means you accept the changes.", "continued use"),
+    ("ambiguous_opt_out", "By using the app, you consent to marketing calls.", "By using"),
+    ("ambiguous_opt_out", "By submitting this form, I agree to receive marketing emails.", "agree to receive"),
 ])
 def test_supported_label_is_kept_with_its_words(label, text, phrase):
     """A real pattern keeps its label and quotes words that are in the clause."""

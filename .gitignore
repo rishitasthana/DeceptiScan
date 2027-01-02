@@ -1,6 +1,7 @@
 node_modules/
 venv/
 .venv/
+.venv-gpu/
 __pycache__/
 *.pyc
 .env
@@ -19,3 +20,6 @@ admin/dist/
 # Local data
 backend/local_storage/
 backend/chroma_db/
+
+# Downloaded datasets and collected pages
+ml/data/external/
